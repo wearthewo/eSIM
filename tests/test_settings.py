@@ -11,6 +11,7 @@ import re
 import secrets
 
 import pytest
+from sqlalchemy.engine import make_url
 
 from app.settings import (
     DEFAULT_PUBLIC_BASE_URL,
@@ -360,10 +361,40 @@ def test_create_app_refuses_bad_production_settings(monkeypatch) -> None:
         ("postgresql+psycopg2://u:p@h/d", "postgresql+psycopg2://u:p@h/d"),
         ("sqlite:///:memory:", "sqlite:///:memory:"),
         ("postgres://h/postgres://x", "postgresql+psycopg://h/postgres://x"),  # prefix only
+        # Neon: the query parameters are kept as they are.
+        (
+            "postgresql://u:p@h/d?sslmode=require",
+            "postgresql+psycopg://u:p@h/d?sslmode=require",
+        ),
+        (
+            "postgresql://u:p@h/d?sslmode=require&channel_binding=require",
+            "postgresql+psycopg://u:p@h/d?sslmode=require&channel_binding=require",
+        ),
+        (
+            "postgres://u:p@h/d?sslmode=require&channel_binding=require",
+            "postgresql+psycopg://u:p@h/d?sslmode=require&channel_binding=require",
+        ),
     ],
 )
 def test_normalize_database_url(url: str, expected: str) -> None:
     assert normalize_database_url(url) == expected
+
+
+NEON_URL = (
+    "postgresql://esim:synthetic-password@ep-example-123456.eu-central-1.aws.neon.invalid"
+    "/neondb?sslmode=require&channel_binding=require"
+)
+
+
+def test_neon_url_keeps_ssl_parameters() -> None:
+    """The app and Alembic (migrations/env.py) both read DATABASE_URL through settings."""
+    settings = load_settings({"DATABASE_URL": NEON_URL})
+    assert settings.database_url is not None
+    url = make_url(settings.database_url.reveal())
+    assert url.drivername == "postgresql+psycopg"
+    assert url.host == "ep-example-123456.eu-central-1.aws.neon.invalid"
+    assert url.database == "neondb"
+    assert dict(url.query) == {"sslmode": "require", "channel_binding": "require"}
 
 
 def test_both_database_urls_are_rewritten() -> None:

@@ -9,7 +9,9 @@ codes, checked row by row before anything is generated.**
 
 ![Upload a file, fix the errors it finds, brand the PDFs and download the ZIP](docs/images/demo.gif)
 
-- **Live site:** [app.esimsheet.com](https://app.esimsheet.com) (invite-only)
+- **Live site:** [app.esimsheet.com](https://app.esimsheet.com) (invite-only). A free demo:
+  up to 1,000 rows per upload, and the first page after an idle spell takes about a
+  minute to load while the server wakes up.
 - **Demo video:** about 90 seconds, recorded with `scripts/demo_video.py` (see
   [Demo video](#demo-video))
 
@@ -172,7 +174,7 @@ flowchart LR
 | segno 1.6 | QR encoding. `app/core/qr.py` reproduces its mask selection, and a test checks parity. |
 | openpyxl 3.1 + defusedxml | Reads XLSX uploads and writes the manifest. defusedxml protects the XML parsing from malicious files. Writing is patched to stay in memory. |
 | Pillow | Decodes and downscales logos (comes with ReportLab). |
-| PostgreSQL 18 (14+ locally) | Advisory locks for per-organization concurrency, `bytea` fingerprints, reliable constraints. |
+| PostgreSQL (Neon in production, 14+ locally) | Advisory locks for per-organization concurrency, `bytea` fingerprints, reliable constraints. |
 | SQLAlchemy 2.1 + Alembic + psycopg 3 | Typed models, migrations with a drift test, a modern driver. |
 | argon2-cffi | argon2id password hashing. |
 | cryptography | AES-256-GCM and HKDF for the stored 2FA secrets. TOTP itself is standard-library `hmac`. |
@@ -236,11 +238,13 @@ A daily purge inside the app deletes what is past its period, so no cron job is 
 
 ## Performance
 
-**Measured in production** on 23 November 2026: Render Starter (0.5 CPU, 512 MB,
-Frankfurt), a 10,000-row order from the synthetic `output/big_10000.csv` (Greek names
-from a pool), downloaded in folder mode in Chrome.
+**Measured on Render Starter** on 23 November 2026, when production ran there (0.5 CPU,
+512 MB, Frankfurt), before the move to the free plan: a 10,000-row order from the
+synthetic `output/big_10000.csv` (Greek names from a pool), downloaded in folder mode in
+Chrome. The free demo shares a CPU and allows 1,000 rows per upload, so expect slower
+parts there.
 
-| Measure (production, Render Starter) | Result |
+| Measure (measured on Render Starter) | Result |
 |---|---|
 | 10,000-row order: all 20 parts of 500 | about 5–6 min |
 | Per part | about 15–18 s |
@@ -573,30 +577,58 @@ recovery codes (`mfa_recovery_regenerated`) and `reset-2fa` are all in the audit
 
 ## Deploy to Render
 
-`render.yaml` is a Render Blueprint: a PostgreSQL 18 database and a Python web service
-(Starter), both in Frankfurt. Every start runs the migrations, creates the first
-superadmin if needed and starts uvicorn with the proxy headers trusted.
+The live site is a $0 demo: `render.yaml` is a Render Blueprint for one Python web
+service on Render's **Free** plan in Frankfurt, and the database is a **Neon** free-tier
+PostgreSQL in Frankfurt (AWS Europe Central 1), set as `DATABASE_URL`. Every start runs
+the migrations, creates the first superadmin if needed and starts uvicorn with the proxy
+headers trusted.
+
+What the free demo means:
+
+- **About 1 minute to wake up.** A Free web service sleeps after 15 minutes without
+  traffic. The next request wakes it, and that first page takes about a minute.
+  Sleeping clears the process memory, so checked rows cached between /validate and the
+  parts are gone. The page then re-sends the file by itself (the 428 fallback).
+- **1,000 rows per upload.** `render.yaml` sets `MAX_ROWS=1000`. The upload page,
+  /terms and the "Too many rows" message show the configured value. The product limit,
+  the code default used locally and in the tests, stays 10,000.
+- **No Shell.** Admin commands run from your own machine against Neon (see "Admin
+  commands" below).
+- **Neon suspends idle compute** after about 5 minutes and wakes on the next query. The
+  engine checks each pooled connection before use (`pool_pre_ping`) and replaces
+  connections older than 5 minutes (`pool_recycle=300`), so a dropped connection is
+  not an error.
+- The daily retention purge runs at every start, so after every wake-up, and then
+  hourly while the service is awake.
 
 <details>
 <summary><b>Step-by-step deployment</b></summary>
 
-`render.yaml` creates:
+`render.yaml` creates a web service `esim` (Free, Python 3.14.10) in Frankfurt. Every
+start of the service runs `alembic upgrade head`, then `python -m app.admin bootstrap`,
+then uvicorn: one worker, with the proxy headers trusted so that rate limits see real
+client IPs. Render's health check is `/healthz`, which needs no database and no login.
+In production the app refuses to start if a key, `DATABASE_URL`, an `https://`
+`PUBLIC_BASE_URL`, `OPERATOR_NAME` or `CONTACT_EMAIL` is missing. It also sends HSTS
+and uses `__Host-` Secure cookies.
 
-- a PostgreSQL 18 database `esim-db`, free for the first month, reachable only from
-  Render's private network;
-- a web service `esim` (Starter, Python 3.14.10) in Frankfurt.
-
-Every start of the service runs `alembic upgrade head`, then
-`python -m app.admin bootstrap`, then uvicorn: one worker, with the proxy headers
-trusted so that rate limits see real client IPs. Render's health check is `/healthz`,
-which needs no database and no login. In production the app refuses to start if a key,
-`DATABASE_URL`, an `https://` `PUBLIC_BASE_URL`, `OPERATOR_NAME` or `CONTACT_EMAIL` is
-missing. It also sends HSTS and uses `__Host-` Secure cookies.
-
-1. **Create the Blueprint.** Push the repo to GitHub. In the Render Dashboard choose
+1. **Create the Neon database.**
+   - In Neon, create a project in **AWS Europe Central 1 (Frankfurt)**, next to the
+     Render service, with the newest PostgreSQL version offered.
+   - Open **Connect** and turn **Connection pooling off**. Copy the **direct**
+     connection string: its host has no `-pooler`. It looks like
+     `postgresql://user:password@ep-....eu-central-1.aws.neon.tech/neondb?sslmode=require`,
+     sometimes with `&channel_binding=require`.
+   - Use it exactly as given. The app switches it to the psycopg 3 driver and keeps
+     `sslmode` and `channel_binding`.
+   - Use the direct endpoint, not the pooled one. The app is one process with a small
+     pool of its own. The migrations, the advisory locks and psycopg's prepared
+     statements then all work without PgBouncer's caveats.
+2. **Create the Blueprint.** Push the repo to GitHub. In the Render Dashboard choose
    **New > Blueprint**, connect the repository and pick the branch. Render reads
-   `render.yaml` and lists `esim-db` and `esim`.
-2. **Fill in the prompted values.** Render asks for the variables marked `sync: false`:
+   `render.yaml` and lists `esim`.
+3. **Fill in the prompted values.** Render asks for the variables marked `sync: false`:
+   - `DATABASE_URL`: the Neon direct connection string from step 1.
    - `PUBLIC_BASE_URL`: the service's `.onrender.com` address, for example
      `https://esim.onrender.com`. If that name is taken, Render adds a suffix. Check
      the real address at the top of the service page once it exists. If it differs,
@@ -608,34 +640,35 @@ missing. It also sends HSTS and uses `__Host-` Secure cookies.
      `support@esimsheet.com`. Both appear on /privacy and /terms, and the app does not
      start without them (see "Privacy and terms").
    - `RESEND_API_KEY`, `EMAIL_FROM`, `ADMIN_NOTIFY_EMAIL`, `EMAIL_REPLY_TO`: leave them
-     empty for now (step 11).
-3. **Deploy.** Click **Apply** and wait for the first deploy to go live.
-4. **Copy the link from the logs.** Open the service's **Logs** and search for
+     empty for now (step 12).
+4. **Deploy.** Click **Apply** and wait for the first deploy to go live.
+5. **Copy the link from the logs.** Open the service's **Logs** and search for
    `BOOTSTRAP:`. That line holds the one-time set-password link. It works once and
    expires after 48 hours. Until it is used, treat it like a password.
    - Later starts print nothing, because a superadmin then exists.
-   - If you lose the link or it expires, open the service's **Shell** and run
-     `python -m app.admin reset-link --email you@example.com` for a new one.
-   - If the host in the link is wrong (step 2), keep the `/invite/<token>` part and
+   - If you lose the link or it expires, run
+     `python -m app.admin reset-link --email you@example.com` from your machine for a
+     new one (see "Admin commands").
+   - If the host in the link is wrong (step 3), keep the `/invite/<token>` part and
      open it on the right address.
-5. **Set your password** on the page the link opens.
-6. **Turn on two-factor authentication.** You are taken straight to `/account/2fa`
+6. **Set your password** on the page the link opens.
+7. **Turn on two-factor authentication.** You are taken straight to `/account/2fa`
    and can reach no other page until 2FA is on. Scan the QR code with an
    authenticator app and enter the code. Store the 10 recovery codes in your password
    manager, not on the phone (see "Signing in").
-7. **Remove `BOOTSTRAP_SUPERADMIN_EMAIL`** under **Environment** and save. Left in
+8. **Remove `BOOTSTRAP_SUPERADMIN_EMAIL`** under **Environment** and save. Left in
    place it does nothing while a superadmin exists. But if the service were ever pointed
    at an empty database, it would create a superadmin again and print a link to the
    logs.
-8. **Save the keys.** Under **Environment**, reveal `SECRET_KEY`, `FINGERPRINT_KEY` and
+9. **Save the keys.** Under **Environment**, reveal `SECRET_KEY`, `FINGERPRINT_KEY` and
    `MFA_KEY`. Render generated them as random 256-bit values when it created the
    Blueprint. Copy all three into your password manager. They are not in git, and a new
    Blueprint generates different ones.
    - **`MFA_KEY` lost or changed**: every stored 2FA secret and recovery code becomes
      unreadable, so nobody with 2FA can sign in, you included. If you have the old
      value, put it back. Otherwise set a new value, run
-     `python -m app.admin reset-2fa --email ...` in **Shell** for every user with 2FA
-     (starting with yourself), and everyone sets 2FA up again.
+     `python -m app.admin reset-2fa --email ...` from your machine for every user with
+     2FA (starting with yourself), and everyone sets 2FA up again.
    - **`FINGERPRINT_KEY` lost or changed**: the duplicate check stops recognising
      every code already used in the last 12 months, so the same eSIM could be issued
      twice. This cannot be repaired, because the codes themselves are never stored.
@@ -643,30 +676,72 @@ missing. It also sends HSTS and uses `__Host-` Secure cookies.
    - **`SECRET_KEY`**: it only signs short-lived form tokens (1 hour) and the
      5-minute step between password and 2FA code. Changing it makes sign-in forms that
      are open at that moment fail once; sessions stay valid. If it leaks, change it.
-9. **Add the custom domain `app.esimsheet.com`.**
-   - In Render: service **Settings > Custom Domains > Add**, enter `app.esimsheet.com`.
-   - In Cloudflare: zone `esimsheet.com`, **DNS > Add record**. Type `CNAME`, name
-     `app`, target the service's `.onrender.com` host (without `https://`), proxy
-     status **DNS only** (grey cloud).
-   - Back in Render, click **Verify** and wait until the certificate is issued.
-   - Stay on DNS only. Proxying through Cloudflare adds a second proxy in front of
-     Render, which changes the client IPs the rate limits see. Don't turn it on without
-     checking that.
-10. **Update `PUBLIC_BASE_URL`** to `https://app.esimsheet.com` under **Environment**
+10. **Add the custom domain `app.esimsheet.com`.**
+    - In Render: service **Settings > Custom Domains > Add**, enter `app.esimsheet.com`.
+    - In Cloudflare: zone `esimsheet.com`, **DNS > Add record**. Type `CNAME`, name
+      `app`, target the service's `.onrender.com` host (without `https://`), proxy
+      status **DNS only** (grey cloud).
+    - Back in Render, click **Verify** and wait until the certificate is issued.
+    - Stay on DNS only. Proxying through Cloudflare adds a second proxy in front of
+      Render, which changes the client IPs the rate limits see. Don't turn it on without
+      checking that.
+11. **Update `PUBLIC_BASE_URL`** to `https://app.esimsheet.com` under **Environment**
     (this redeploys). Invite and reset links then use the new domain. Links already
     issued with the `.onrender.com` host keep working.
-11. **Turn on email** when you are ready: follow "Email" below. Until then
+12. **Turn on email** when you are ready: follow "Email" below. Until then
     `EMAIL_BACKEND=none` and every link is shown on the page to copy.
-12. **Upgrade the database before day 30.** A free Render database expires 30 days
-    after it was created, and 14 days after that it is deleted with all its data. It
-    also has no backups. Before day 30, change `plan: free` to `plan: 0.1c-256mb` (or
-    larger) in `render.yaml` and push, so the Blueprint syncs. You can also change the
-    instance type of `esim-db` in the Dashboard. The data and the connection string stay
-    the same.
 
-Admin commands on Render run in the service's **Shell** as `python -m app.admin ...`
-(no `.venv` path). The daily retention purge runs inside the app, so no cron job is
-needed.
+### Admin commands (no Shell on the Free plan)
+
+Render Free has no Shell, so run `python -m app.admin ...` from the project folder on
+your own machine, against the Neon database. Neon accepts TLS connections from the
+internet.
+
+1. Copy the values from the service's **Environment** in the Render Dashboard.
+2. Set them in one PowerShell session only. Never put them in `.env`; with
+   `ENV=production`, `.env` is not read anyway.
+3. Close the window when you are done.
+
+```
+$env:ENV = "production"
+$env:DATABASE_URL = "<the Neon direct connection string>"
+$env:SECRET_KEY = "<...>"; $env:FINGERPRINT_KEY = "<...>"; $env:MFA_KEY = "<...>"
+$env:PUBLIC_BASE_URL = "https://app.esimsheet.com"
+$env:OPERATOR_NAME = "<...>"; $env:CONTACT_EMAIL = "support@esimsheet.com"
+.venv\Scripts\python.exe -m app.admin reset-link --email you@example.com
+```
+
+Leave `EMAIL_BACKEND` unset there, so that the command prints its link instead of
+sending mail. The daily retention purge runs inside the app, so no cron job is needed.
+
+### Moving from Render Postgres to Neon (once)
+
+Production first ran on Render Starter with a Render Postgres database. To move an
+existing deployment, keeping its accounts, history and fingerprints:
+
+1. **Create the Neon project** (step 1 above).
+2. **Allow your IP on the old database.** In the Render Dashboard, add your IP under the
+   old database's access control, and copy its **External Database URL**.
+3. **Copy the data**, with PostgreSQL client tools at least as new as the old server:
+
+   ```
+   pg_dump --format=custom --no-owner --no-acl --file esim.dump "<Render external URL>"
+   pg_restore --no-owner --no-acl --dbname "<Neon direct connection string>" esim.dump
+   ```
+
+   The dump holds account emails, audit rows and fingerprints (never activation codes,
+   which the database does not have). Delete `esim.dump` once the restore has worked.
+4. **Push `render.yaml`.** The Blueprint sync switches the service to Free and removes
+   the database link. The service keeps its generated keys: an existing value is not
+   regenerated, and the fingerprints and 2FA secrets need the same `FINGERPRINT_KEY` and
+   `MFA_KEY`.
+5. **Set `DATABASE_URL`** under the service's **Environment** to the Neon direct
+   connection string, and save (this redeploys). On start, `alembic upgrade head` finds
+   nothing to do.
+6. **Check, then delete the old database.**
+   - Sign in and check that History shows the old batches.
+   - Then delete the old database in the Dashboard. Render does not delete it just
+     because it left `render.yaml`, and a paid instance keeps billing.
 
 </details>
 
@@ -757,7 +832,7 @@ in-memory fake.
 ### Checking delivery
 
 ```
-python scripts/send_test_email.py you@gmail.com                       # Render Shell
+.venv\Scripts\python.exe scripts\send_test_email.py you@gmail.com      # production variables set as in "Admin commands"
 .venv\Scripts\python.exe scripts\send_test_email.py you@outlook.com    # locally, from .env
 ```
 
@@ -857,7 +932,7 @@ thread-safe.
   Parts of 1,000 are not faster (211-222 s), so new batches keep 500.
 - Cached rows: about 700 bytes per row, 6.7 MB for 10,000 rows (UPLOAD_CACHE_MB,
   default 100).
-- Measured in production on Render Starter (0.5 CPU, 512 MB) on 23 November 2026:
+- Measured on Render Starter (0.5 CPU, 512 MB), production at the time, on 23 November 2026:
   about 5-6 min for the whole order (15-18 s per part), memory peak about 160 MB, CPU
   about 40-60% of the limit while generating. Timed by hand and read off Render's
   Metrics graphs (per-minute averages); see [Performance](#performance). This replaces
@@ -885,7 +960,8 @@ thread-safe.
 | Render Standard (1 CPU), estimate only | 38-56 min |
 
 The Render rows above are estimates from the local CPU times, not measurements: a
-100,000-row order cannot run in production, because MAX_ROWS stays 10,000.
+100,000-row order cannot run in production, because MAX_ROWS there is at most 10,000
+(1,000 on the free demo).
 
 - The 570 MB peak includes the benchmark client's own copies of the 19 MB file.
   Measured separately, parsing 100,000 rows peaks at 194 MB and the duplicate check
@@ -899,7 +975,7 @@ The Render rows above are estimates from the local CPU times, not measurements: 
 **Waiting for a slot**: with GENERATE_SLOTS=1, a part requested while another part is
 being generated queues for up to GENERATE_WAIT_SECONDS (default 60) instead of being
 refused at once. One part of 500 Greek-name rows takes about 15-18 s on Starter
-(measured in production, see above), so a second user's part waits its turn behind one
+(measured on Render Starter, see above), so a second user's part waits its turn behind one
 running part. Only after the wait does it get 503 "Server busy" with `Retry-After: 60`.
 
 </details>
@@ -920,7 +996,7 @@ migrations/     Alembic migrations
 scripts/        benchmarks, screenshots, demo video, synthetic data, test email
 tests/          unit, web, database, browser (Playwright) and end-to-end tests; synthetic fixtures
 docs/images/    README images
-render.yaml     Render Blueprint (database + web service, Frankfurt)
+render.yaml     Render Blueprint (web service, Frankfurt; the database is on Neon)
 ```
 
 ## Roadmap

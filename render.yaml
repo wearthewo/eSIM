@@ -1,31 +1,18 @@
 # Render Blueprint: https://render.com/docs/blueprint-spec
 # Step-by-step deploy instructions: README.md, "Deploy to Render".
 #
-# region, databaseName, user and postgresMajorVersion cannot be changed after creation.
-# The database and the web service must share a region (private network).
-
-databases:
-  - name: esim-db
-    # FREE FOR THE FIRST MONTH ONLY. A free Render Postgres database expires 30 days after
-    # it is created; 14 days after that it is deleted with all its data. It also has no
-    # backups. Upgrade BEFORE DAY 30: change the line below to `plan: 0.1c-256mb` (the
-    # smallest paid instance; or a larger one) and let the Blueprint sync, or pick the
-    # instance type for esim-db in the Dashboard. The data and connection string stay.
-    plan: free
-    region: frankfurt
-    databaseName: esim
-    user: esim
-    postgresMajorVersion: "18"
-    # Private network only: no connections from the internet. To connect from your own
-    # machine (psql), add your IP as `- source: 203.0.113.7/32` with a description.
-    ipAllowList: []
+# A $0 demo: a Render Free web service plus a Neon free-tier PostgreSQL database. The
+# database is not in this file: DATABASE_URL is set in the Dashboard to Neon's direct
+# connection string (not the -pooler host).
 
 services:
   - type: web
     name: esim
     runtime: python
-    plan: starter # 0.5 CPU, 512 MB, always on, Render Shell for `python -m app.admin`
-    region: frankfurt
+    # Free: sleeps after 15 min without traffic (about 1 min to wake up), and has no Shell
+    # (admin commands run from your own machine, README "Deploy to Render").
+    plan: free
+    region: frankfurt # Neon project in AWS Europe Central 1 (Frankfurt)
     buildCommand: pip install .
     # Migrate, create the first superadmin if BOOTSTRAP_SUPERADMIN_EMAIL is set (prints a
     # one-time link to the logs), then serve. One worker: the upload cache and the
@@ -42,10 +29,11 @@ services:
         value: 3.14.10
       - key: ENV
         value: production
-      - key: DATABASE_URL # postgresql://...; app/settings.py switches it to psycopg 3
-        fromDatabase:
-          name: esim-db
-          property: connectionString
+      # Neon's direct connection string, postgresql://...?sslmode=require (possibly also
+      # &channel_binding=require). app/settings.py switches it to psycopg 3 and keeps the
+      # query parameters. Set in the Dashboard.
+      - key: DATABASE_URL
+        sync: false
       # Random 256-bit values, base64 (44 characters), made once when the Blueprint is
       # created. Copy them into a password manager: losing MFA_KEY or FINGERPRINT_KEY
       # cannot be undone (README, "Deploy to Render").
@@ -85,3 +73,7 @@ services:
         value: "100"
       - key: GENERATE_WAIT_SECONDS
         value: "60"
+      # Demo limit per upload, shown on the upload page and /terms. The product limit
+      # (the code default, used locally and in tests) stays 10,000.
+      - key: MAX_ROWS
+        value: "1000"

@@ -35,29 +35,19 @@ def env(web: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {var["key"]: var for var in web["envVars"]}
 
 
-def test_database(blueprint: dict[str, Any], web: dict[str, Any]) -> None:
-    [db] = blueprint["databases"]
-    assert db["plan"] == "free"  # upgrade before day 30 (see the comment in render.yaml)
-    assert db["region"] == web["region"]  # private network
-    assert db["ipAllowList"] == []  # no connections from the internet
+def test_no_render_database(blueprint: dict[str, Any]) -> None:
+    """The database is on Neon: DATABASE_URL is set in the Dashboard, not linked here."""
+    assert "databases" not in blueprint
+    assert "fromDatabase" not in (ROOT / "render.yaml").read_text(encoding="utf-8")
 
 
 def test_web_service(web: dict[str, Any]) -> None:
     assert web["type"] == "web"
     assert web["runtime"] == "python"
+    assert web["plan"] == "free"  # the $0 demo (README, "Deploy to Render")
     assert web["buildCommand"] == "pip install ."
     assert web["startCommand"] == START_COMMAND
     assert web["healthCheckPath"] == "/healthz"
-
-
-def test_database_url_comes_from_the_database(
-    blueprint: dict[str, Any], env: dict[str, dict[str, Any]]
-) -> None:
-    [db] = blueprint["databases"]
-    assert env["DATABASE_URL"]["fromDatabase"] == {
-        "name": db["name"],
-        "property": "connectionString",
-    }
 
 
 def test_keys_are_generated_by_render(env: dict[str, dict[str, Any]]) -> None:
@@ -69,6 +59,7 @@ def test_secrets_and_per_deploy_values_are_not_in_the_file(
     env: dict[str, dict[str, Any]],
 ) -> None:
     for name in (
+        "DATABASE_URL",
         "PUBLIC_BASE_URL",
         "BOOTSTRAP_SUPERADMIN_EMAIL",
         "RESEND_API_KEY",
@@ -91,6 +82,7 @@ def test_fixed_values(env: dict[str, dict[str, Any]]) -> None:
         "GENERATE_SLOTS": "1",
         "UPLOAD_CACHE_MB": "100",
         "GENERATE_WAIT_SECONDS": "60",
+        "MAX_ROWS": "1000",  # demo limit; the code default stays 10,000
     }
     # Render needs a full version here; .python-version names the minor version.
     local = (ROOT / ".python-version").read_text(encoding="utf-8").strip()

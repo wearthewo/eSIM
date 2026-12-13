@@ -550,6 +550,7 @@ def _routes(app: FastAPI) -> list:
 def test_every_app_route_is_protected_or_known_public(web_app: FastAPI) -> None:
     public = {
         "/healthz",
+        "/.well-known/security.txt",
         "/login",
         "/login/2fa",
         "/invite/{token}",
@@ -587,7 +588,16 @@ def test_every_app_route_is_protected_or_known_public(web_app: FastAPI) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["/healthz", "/login", "/privacy", "/terms", "/static/app.css", "/static/app.js"]
+    "path",
+    [
+        "/healthz",
+        "/.well-known/security.txt",
+        "/login",
+        "/privacy",
+        "/terms",
+        "/static/app.css",
+        "/static/app.js",
+    ],
 )
 def test_public_routes(anon: TestClient, path: str) -> None:
     assert anon.get(path).status_code == 200

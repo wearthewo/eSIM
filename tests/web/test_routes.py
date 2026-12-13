@@ -1421,6 +1421,19 @@ def test_validate_too_many_rows(client: TestClient, too_many_rows_csv: bytes) ->
     assert 'id="download"' not in response.text
 
 
+def test_demo_row_limit_comes_from_max_rows(logged_in: LoggedIn) -> None:
+    """render.yaml sets MAX_ROWS=1000 for the demo: the page and the error show it."""
+    app = logged_in.app
+    app.state.settings = dataclasses.replace(app.state.settings, max_rows=1_000)
+    with logged_in.client() as c:
+        page = c.get("/").text
+        too_many = c.post("/validate", files=_csv_file("big.csv", synthetic_csv(1_001))).text
+        at_limit = c.post("/validate", files=_csv_file("ok.csv", synthetic_csv(1_000))).text
+    assert "up to 1,000 rows" in page and "10,000" not in page
+    assert "Too many rows: the limit is 1,000 data rows per upload." in too_many
+    assert "1,000 rows read: 0 errors" in at_limit
+
+
 def test_validate_finds_duplicates_across_the_whole_file(client: TestClient) -> None:
     lines = synthetic_csv(parser.MAX_ROWS).decode().splitlines()
     lines[9000] = lines[1]  # row 9001 repeats row 2

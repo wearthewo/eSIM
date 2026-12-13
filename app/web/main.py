@@ -127,6 +127,28 @@ async def healthz() -> PlainTextResponse:
     return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
 
 
+# /.well-known/security.txt (RFC 9116). Renew Expires before it passes: a test fails once
+# fewer than 60 days remain (tests/web/test_security_txt.py). RFC 9116 asks for less than
+# a year ahead.
+SECURITY_TXT_PATH = "/.well-known/security.txt"
+SECURITY_TXT_EXPIRES = datetime(2027, 12, 1, tzinfo=UTC)
+SECURITY_TXT = "".join(
+    f"{line}\n"
+    for line in (
+        "Contact: mailto:support@esimsheet.com",
+        f"Expires: {SECURITY_TXT_EXPIRES.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+        "Preferred-Languages: en, el",
+        f"Canonical: https://app.esimsheet.com{SECURITY_TXT_PATH}",
+        "Policy: https://github.com/wearthewo/eSIM/blob/main/SECURITY.md",
+    )
+)
+
+
+async def security_txt() -> PlainTextResponse:
+    """GET /.well-known/security.txt: public, no login, no database."""
+    return PlainTextResponse(SECURITY_TXT)
+
+
 def _purge_if_due(sessions: sessionmaker[Session]) -> None:
     with sessions.begin() as db:
         retention.purge_if_due(db, now=datetime.now(UTC))
@@ -218,6 +240,7 @@ def create_app(
     app.add_middleware(SecurityHeadersMiddleware, headers=security_headers(settings))
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.add_api_route("/healthz", healthz, methods=["GET"], response_model=None)
+    app.add_api_route(SECURITY_TXT_PATH, security_txt, methods=["GET"], response_model=None)
     app.include_router(auth.router)
     app.include_router(forgot.router)
     app.include_router(account.router)
