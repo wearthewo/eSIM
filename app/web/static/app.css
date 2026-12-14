@@ -297,12 +297,15 @@ strong { font-weight: 650; }
   min-height: var(--footer-height);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: center;
+  gap: var(--space-2) var(--space-4);
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 0.8125rem;
 }
+.footer-credit { margin: 0; }
 .form-note { color: var(--text-muted); font-size: 0.8125rem; margin: var(--space-3) 0 0; text-align: center; }
 
 /* Privacy Policy and Terms of Use. */

@@ -33,6 +33,9 @@ ASSET_REF = re.compile(
 )
 ANY_URL_ATTR = re.compile(r'\b(?:src|href|action|formaction|poster|srcset)="([^"]*)"', re.I)
 CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)")
+# The only off-site URL a page may contain: the footer credit, a plain link (never loaded).
+EXTERNAL_LINKS = frozenset({"https://github.com/wearthewo"})
+EXTERNAL_ANCHOR = '<a href="{url}" rel="noopener noreferrer">'
 
 
 def _source(path: Path) -> str:
@@ -51,7 +54,13 @@ def _assert_no_inline_code(html: str, where: str) -> None:
 def _assert_local_urls(html: str, where: str) -> None:
     for ref in ASSET_REF.findall(html):
         assert ref.startswith("/static/"), f"{where} loads {ref!r} from outside /static"
+    for url in EXTERNAL_LINKS:
+        assert html.count(url) == html.count(EXTERNAL_ANCHOR.format(url=url)), (
+            f"{where}: {url} must only appear as {EXTERNAL_ANCHOR.format(url=url)}"
+        )
     for url in ANY_URL_ATTR.findall(html):
+        if url in EXTERNAL_LINKS:
+            continue
         lowered = url.strip().lower()
         assert not lowered.startswith(("http:", "https:", "//", "javascript:", "data:")), (
             f"{where} links to {url!r}"
@@ -74,6 +83,8 @@ def test_template_has_no_inline_code(path: Path) -> None:
 def test_template_links_only_to_static_assets(path: Path) -> None:
     source = _source(path)
     _assert_local_urls(source, path.name)
+    for url in EXTERNAL_LINKS:
+        source = source.replace(EXTERNAL_ANCHOR.format(url=url), "")
     assert "http://" not in source and "https://" not in source, path.name
 
 

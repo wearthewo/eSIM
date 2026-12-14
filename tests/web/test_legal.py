@@ -270,6 +270,12 @@ def _assert_footer(html: str, where: str) -> None:
     footer = html[html.index('<footer class="site-footer">') :]
     assert '<a href="/privacy">Privacy Policy</a>' in footer, where
     assert '<a href="/terms">Terms of Use</a>' in footer, where
+    credit = (
+        '<p class="footer-credit">Developed by <a href="https://github.com/wearthewo" '
+        'rel="noopener noreferrer">wearthewo</a></p>'
+    )
+    assert footer.count(credit) == 1, where
+    assert footer.count("github.com/wearthewo") == 1, where
 
 
 CONSENT = (
