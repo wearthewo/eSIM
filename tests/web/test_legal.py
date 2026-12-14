@@ -276,6 +276,11 @@ def _assert_footer(html: str, where: str) -> None:
     )
     assert footer.count(credit) == 1, where
     assert footer.count("github.com/wearthewo") == 1, where
+    # "Privacy Policy · Terms of Use · Developed by …": the dots are decoration only.
+    sep = '<span class="footer-sep" aria-hidden="true">·</span>'
+    assert f'<a href="/privacy">Privacy Policy</a>{sep}<a href="/terms">Terms of Use</a>' in footer
+    credit_sep = '<span class="footer-sep footer-sep-credit" aria-hidden="true">·</span>'
+    assert re.search(rf"</nav>\s*{credit_sep}\s*<p class=\"footer-credit\">", footer), where
 
 
 CONSENT = (

@@ -22,6 +22,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.core.numbers import thousands
 from app.localtime import format_athens
+from app.web.assets import static_url
 from app.web.seo import page_seo
 
 TEMPLATES_DIR: Path = Path(__file__).parent / "templates"
@@ -61,3 +62,5 @@ templates.env.filters["utc"] = _utc
 templates.env.filters["athens"] = format_athens  # dd/mm/yyyy HH:mm, Greek time
 # Every number shown in a page: 10,000 (app/core/numbers.py). Not in attributes.
 templates.env.filters["thousands"] = thousands
+# Versioned asset URLs (/static/app.css?v=<hash>): changes reach browsers at once.
+templates.env.globals["static_url"] = static_url

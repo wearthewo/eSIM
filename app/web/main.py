@@ -30,13 +30,11 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -47,13 +45,12 @@ from app.mail import Mailer, mailer_from
 from app.settings import Settings, SettingsError, check_web_settings, get_settings
 from app.upload_cache import UploadCache
 from app.web import account, admin, auth, forgot, history, legal, public, seo, signup, team
+from app.web.assets import STATIC_DIR, VersionedStaticFiles
 from app.web.routes import router
 
 RETENTION_CHECK_SECONDS = 60 * 60
 CACHE_SWEEP_SECONDS = 60
 logger = logging.getLogger(__name__)
-
-STATIC_DIR: Path = Path(__file__).parent / "static"
 
 # Scripts and styles come only from /static: no inline code, no eval, no third parties.
 CONTENT_SECURITY_POLICY = "; ".join(
@@ -243,7 +240,7 @@ def create_app(
     app.add_exception_handler(Exception, _generic_error)
     app.add_exception_handler(auth.AuthError, auth.handle_auth_error)
     app.add_middleware(SecurityHeadersMiddleware, headers=security_headers(settings))
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.mount("/static", VersionedStaticFiles(directory=STATIC_DIR), name="static")
     app.add_api_route("/healthz", healthz, methods=["GET"], response_model=None)
     app.add_api_route(SECURITY_TXT_PATH, security_txt, methods=["GET"], response_model=None)
     app.include_router(auth.router)

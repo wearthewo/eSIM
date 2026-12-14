@@ -40,6 +40,7 @@ ASSET_REF = re.compile(
     re.I,
 )
 ANY_URL_ATTR = re.compile(r'\b(?:src|href|action|formaction|poster|srcset)="([^"]*)"', re.I)
+STATIC_URL_CALL = re.compile(r"\{\{ static_url\('([^']+)'\) \}\}")
 CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)")
 # The only off-site URL a page may contain: the footer credit, a plain link (never loaded).
 EXTERNAL_LINKS = frozenset({"https://github.com/wearthewo"})
@@ -120,6 +121,7 @@ def test_template_has_no_inline_code(path: Path) -> None:
 @pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
 def test_template_links_only_to_static_assets(path: Path) -> None:
     source = strip_seo_head(_source(path), path.name)
+    source = STATIC_URL_CALL.sub(r"/static/\1", source)  # {{ static_url('x') }} -> /static/x
     _assert_local_urls(source, path.name)
     for url in EXTERNAL_LINKS:
         source = source.replace(EXTERNAL_ANCHOR.format(url=url), "")
@@ -128,8 +130,43 @@ def test_template_links_only_to_static_assets(path: Path) -> None:
 
 @pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
 def test_template_static_references_exist(path: Path) -> None:
-    for ref in re.findall(r'"/static/([^"{]+)"', _source(path)):
+    source = _source(path)
+    for ref in re.findall(r'"/static/([^"{]+)"', source):
         assert (STATIC_DIR / ref).is_file(), f"{path.name}: /static/{ref} does not exist"
+    for ref in re.findall(r"static_url\('([^']+)'\)", source):
+        assert (STATIC_DIR / ref).is_file(), f"{path.name}: static_url({ref!r}) does not exist"
+
+
+def test_base_template_links_versioned_assets() -> None:
+    """The stylesheet and scripts carry ?v=<hash> (app/web/assets.py), so a change
+    reaches browsers without a hard refresh."""
+    base = _source(TEMPLATES_DIR / "base.html")
+    for name in ("app.css", "htmx.min.js", "app.js", "favicon.svg"):
+        assert f"{{{{ static_url('{name}') }}}}" in base, name
+        assert f'"/static/{name}"' not in base, name
+
+
+AUTH_PAGES = ["login.html", "signup.html", "forgot_password.html", "login_2fa.html"]
+AUTH_PAGES += ["request_access.html"]
+
+
+@pytest.mark.parametrize("name", AUTH_PAGES)
+def test_auth_secondary_links_are_inside_the_card(name: str) -> None:
+    """The secondary links are the card's last block, behind its divider."""
+    source = _source(TEMPLATES_DIR / name)
+    card = source.index('<div class="card auth-card')
+    links = source.index('<div class="auth-links">')
+    assert card < links
+    tail = source[links:]
+    # Only the foot's own </div> and the card's </div> follow it: it is the card's last block.
+    assert tail.count("<div") == 1 and tail.count("</div>") == 2, name
+    assert re.search(r"</div>\s*</div>\s*\{% endblock %\}\s*$", tail), name
+
+
+def test_forgot_password_link_is_centred_under_the_button() -> None:
+    source = _source(TEMPLATES_DIR / "login.html")
+    link = '<p class="auth-alt"><a href="/forgot-password">Forgot password?</a></p>'
+    assert source.index("</form>") < source.index(link) < source.index('class="auth-links"')
 
 
 def test_only_base_template_has_the_seo_head() -> None:

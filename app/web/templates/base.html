@@ -36,11 +36,13 @@
   <meta name="robots" content="noindex, nofollow">
   <title>{% block title %}eSIM Sheet{% endblock %}</title>
   {% endif %}
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  {# Versioned URLs (app/web/assets.py) so a changed file is fetched at once. The font
+     stays unversioned: its URL must match the url() in app.css. #}
+  <link rel="icon" href="{{ static_url('favicon.svg') }}" type="image/svg+xml">
   <link rel="preload" href="/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="{{ static_url('app.css') }}">
+  <script src="{{ static_url('htmx.min.js') }}" defer></script>
+  <script src="{{ static_url('app.js') }}" defer></script>
 </head>
 {# Logged in: every htmx request carries the session's CSRF token as a header. #}
 <body{% if csrf_token %} hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'{% endif %}>
@@ -82,7 +84,8 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="site-footer">
-    <nav aria-label="Legal"><a href="/privacy">Privacy Policy</a><span aria-hidden="true"> · </span><a href="/terms">Terms of Use</a></nav>
+    <nav aria-label="Legal"><a href="/privacy">Privacy Policy</a><span class="footer-sep" aria-hidden="true">·</span><a href="/terms">Terms of Use</a></nav>
+    <span class="footer-sep footer-sep-credit" aria-hidden="true">·</span>
     <p class="footer-credit">Developed by <a href="https://github.com/wearthewo" rel="noopener noreferrer">wearthewo</a></p>
   </footer>
 </body>

@@ -123,9 +123,12 @@
 
 html { -webkit-text-size-adjust: 100%; }
 
+/* A column, so the footer sits at the bottom of short pages. */
 body {
   margin: 0;
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
@@ -141,8 +144,21 @@ h2 { font-size: 1.125rem; font-weight: 650; }
 p { margin: 0 0 var(--space-3); }
 p:last-child { margin-bottom: 0; }
 
-a { color: var(--primary); text-underline-offset: 2px; }
-a:hover { text-decoration-thickness: 2px; }
+/* Links: primary colour, no underline until hover; keyboard focus gets the outline below
+   plus an underline. Links inside running text (legal pages, the consent line, hints,
+   alerts) keep their underline: colour alone is under 3:1 against the text around them
+   (WCAG 1.4.1). Short sentence links in the auth cards and the footer credit are bold
+   instead (see there). */
+a {
+  color: var(--primary);
+  text-decoration: none;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+/* :where() keeps this at zero specificity, so .btn, .nav-link and .brand stay plain. */
+:where(a:hover, a:focus-visible) { text-decoration-line: underline; }
+:is(.legal, .form-note, .hint, .alert, .notice) a { text-decoration-line: underline; }
+:is(.legal, .form-note, .hint, .alert, .notice) a:hover { text-decoration-thickness: 2px; }
 
 code {
   font-family: var(--font-mono);
@@ -246,6 +262,8 @@ strong { font-weight: 650; }
 .logout { margin: 0; }
 
 .container {
+  flex: 1 0 auto;
+  width: 100%;
   max-width: var(--container);
   margin: 0 auto;
   padding: var(--space-6) var(--space-5) var(--space-8);
@@ -270,7 +288,7 @@ strong { font-weight: 650; }
 
 /* Logged-out pages: one centred card. */
 .auth-shell {
-  min-height: calc(100vh - var(--footer-height));
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -284,29 +302,52 @@ strong { font-weight: 650; }
 .auth-card { width: 100%; max-width: 28rem; margin: 0 auto; }
 .auth-card.wide { max-width: 34rem; }
 .auth-card h1 { font-size: 1.375rem; }
+/* One rhythm on every auth card: intro, then the fields (space-4 apart), the button
+   (space-5), the consent line or "Forgot password?" centred under it (space-4), and the
+   card's foot behind a thin divider (space-5). */
+.auth-card > .auth-form { margin-top: var(--space-5); }
+.auth-card > .btn-block { margin-top: var(--space-5); }
+.auth-alt { margin: var(--space-4) 0 0; text-align: center; font-size: 0.875rem; font-weight: 600; }
 .auth-links {
   margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
   text-align: center;
   color: var(--text-muted);
   font-size: 0.875rem;
 }
 .auth-links p { margin: 0 0 var(--space-2); }
+.auth-links p:last-child { margin-bottom: 0; }
+/* Bold, not underlined: the non-colour cue for links in these short lines (WCAG 1.4.1). */
+.auth-links a { font-weight: 600; }
 
-/* Footer (every page) and the consent line under the public forms. */
+/* Footer (every page): "Privacy Policy · Terms of Use · Developed by wearthewo" on one
+   line; on phones the credit takes its own line and its separator is hidden. */
 .site-footer {
+  flex: none;
   min-height: var(--footer-height);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   justify-content: center;
-  gap: var(--space-2) var(--space-4);
-  padding: var(--space-3) var(--space-4);
+  gap: var(--space-1) 0;
+  padding: var(--space-4);
   border-top: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 0.8125rem;
+  line-height: 1.4;
 }
+.site-footer nav { display: inline-flex; align-items: center; }
+.footer-sep { padding: 0 var(--space-2); }
 .footer-credit { margin: 0; }
-.form-note { color: var(--text-muted); font-size: 0.8125rem; margin: var(--space-3) 0 0; text-align: center; }
+.site-footer a { color: var(--text-muted); }
+.site-footer a:hover, .site-footer a:focus-visible { color: var(--text); text-decoration-line: underline; }
+.footer-credit a { font-weight: 600; }
+@media (max-width: 480px) {
+  .footer-sep-credit { display: none; }
+  .footer-credit { flex-basis: 100%; text-align: center; }
+}
+.form-note { color: var(--text-muted); font-size: 0.8125rem; margin: var(--space-4) 0 0; text-align: center; }
 
 /* Privacy Policy and Terms of Use. */
 .legal { width: 100%; max-width: 48rem; margin: 0 auto; }
@@ -536,6 +577,7 @@ input[type="file"]::file-selector-button:hover { background: var(--btn-secondary
 
 .form-actions { margin-top: var(--space-5); }
 .inline-form { display: flex; align-items: flex-end; gap: var(--space-3); flex-wrap: wrap; }
+.inline-form + .hint { margin-top: var(--space-3); }
 .inline-form .field { margin: 0; flex: 1 1 14rem; max-width: 22rem; }
 form.inline { display: inline; margin: 0; }
 
@@ -630,6 +672,8 @@ p.error::before, .alert-error::before { content: "!"; background: var(--error); 
 .table-wrap > table { width: max(100%, 34rem); }
 .table-wrap > .admin-table { width: max(100%, 52rem); }
 .admin-table td.muted { white-space: nowrap; }
+/* Rows with buttons or badges: text, badges and buttons on one centre line. */
+.admin-table td { vertical-align: middle; }
 /* Tabular figures only in number columns: in Inter they also widen hyphens (emails, dates). */
 table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
 th, td { padding: var(--space-2) var(--space-3); text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
@@ -643,6 +687,7 @@ thead th {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   white-space: nowrap;
+  vertical-align: bottom;
 }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
@@ -915,6 +960,8 @@ tr.warning > td { background: color-mix(in srgb, var(--warning-soft) 45%, transp
 .history-count { margin: 0 0 var(--space-3); color: var(--text-muted); font-size: 0.875rem; }
 .history-table td.file-name { min-width: 11rem; max-width: 18rem; overflow-wrap: anywhere; }
 .history-table .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Two-word number headings wrap, so the table fits at 1280 px without scrolling. */
+.history-table thead th.num { white-space: normal; }
 .pagination { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
 .used-before p, .continue-note p { margin: 0; }
 .used-before p + p, .continue-note p + p { margin-top: var(--space-1); }

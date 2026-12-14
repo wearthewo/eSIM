@@ -14,6 +14,7 @@ from markupsafe import escape
 from sqlalchemy.orm import Session
 
 from app.db.models import AccessRequest, Role, VolumeBand
+from app.web.assets import static_url
 from app.web.auth import CSRF_HEADER, MSG_FORBIDDEN
 from app.web.templating import TEMPLATES_DIR, templates
 from tests.web.conftest import Accounts, LoggedIn
@@ -413,7 +414,7 @@ class _Scan(HTMLParser):
 def assert_inert(html: str, *, shows: list[str]) -> None:
     scan = _Scan()
     scan.feed(html)
-    assert scan.scripts == ["/static/htmx.min.js", "/static/app.js"]
+    assert scan.scripts == [static_url("htmx.min.js"), static_url("app.js")]
     assert scan.imgs == 0
     assert scan.handlers == []
     assert scan.js_urls == []
