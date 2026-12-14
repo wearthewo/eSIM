@@ -1013,6 +1013,34 @@ The pages are a plain-English draft, not legal advice. Before going live:
 
 </details>
 
+## Link previews and SEO
+
+Only the public pages can be indexed: `/login`, `/privacy`, `/terms`, and `/signup` when
+`SIGNUP_MODE=open` (`app/web/seo.py`).
+
+- **Public pages:** a title, a description, a canonical link, and Open Graph and Twitter
+  card tags. The preview image is `/static/og.png`, 1200×630.
+  - All URLs are `PUBLIC_BASE_URL` plus the page's fixed path. They never include the
+    request's query string or a token.
+  - Previews only work when `PUBLIC_BASE_URL` is the real public address.
+- **Every other page:** `<meta name="robots" content="noindex, nofollow">` and none of
+  these tags. That covers logged-in pages, invite and sign-up links, and the other forms.
+- **`/robots.txt`:**
+  - allows `/`, the public pages, `/static/` and `/llms.txt`, and disallows everything
+    else;
+  - repeats the same rules for GPTBot, ClaudeBot, PerplexityBot and Google-Extended;
+  - points to `/sitemap.xml`, which lists the public pages.
+- **`/llms.txt`:** a short, factual description for AI assistants.
+- None of these routes needs a login or the database.
+- **Structured data:** the public pages carry a schema.org `SoftwareApplication` as JSON-LD.
+  - It is a `<script type="application/ld+json">` data block. Browsers never run it, so
+    the Content-Security-Policy is unchanged and has no `'unsafe-inline'`, hash or nonce.
+  - Search engines read JSON-LD only inline, not from a `src` URL.
+  - `tests/web/test_templates.py` allows exactly this block, and only on the public pages.
+- **Regenerating the preview image:** after a change to the look, run
+  `.venv\Scripts\python.exe scripts\make_og_image.py`. It uses only the app's colours,
+  its SIM mark and the bundled Inter font.
+
 ## Size and speed
 
 <details>

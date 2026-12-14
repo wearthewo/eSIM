@@ -47,7 +47,10 @@ from app.db.models import AuditLog, AuditOutcome, MfaRecoveryCode, User
 STEP_SECONDS = 30
 DIGITS = 6
 SECRET_BYTES = 20  # 160 bits, as RFC 4226 recommends for HMAC-SHA1
-ISSUER = "eSIM PDF generator"
+# Only the label authenticator apps show (the otpauth URI). Codes and the stored secret
+# never depend on it, so renaming it keeps every enrolled secret working; apps keep the
+# label they were set up with ("eSIM PDF generator" before December 2026).
+ISSUER = "eSIM Sheet"
 RECOVERY_CODE_COUNT = 10
 RECOVERY_CODE_CHARS = 10  # 50 bits each
 # Crockford's base32: no I, L, O or U. On input O reads as 0 and I, L as 1.

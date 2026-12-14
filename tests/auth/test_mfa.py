@@ -25,6 +25,7 @@ RFC_VECTORS = [
     (2000000000, "69279037"),
     (20000000000, "65353130"),
 ]
+OLD_ISSUER = "eSIM PDF generator"  # the label before the rename
 KEYS = mfa.keys_from("synthetic-mfa-key-for-tests-0123456789abcdef")
 OTHER_KEYS = mfa.keys_from("another-synthetic-mfa-key-0123456789abcdef")
 
@@ -86,15 +87,43 @@ def test_text_key_and_uri() -> None:
     uri = mfa.otpauth_uri("owner+test@org.test", RFC_SECRET)
     parts = urlsplit(uri)
     assert parts.scheme == "otpauth" and parts.netloc == "totp"
-    assert parts.path == "/eSIM%20PDF%20generator:owner%2Btest@org.test"
+    assert parts.path == "/eSIM%20Sheet:owner%2Btest@org.test"
     query = parse_qs(parts.query)
     assert query == {
         "secret": ["GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"],
-        "issuer": ["eSIM PDF generator"],
+        "issuer": ["eSIM Sheet"],
         "algorithm": ["SHA1"],
         "digits": ["6"],
         "period": ["30"],
     }
+
+
+def test_a_secret_enrolled_under_the_old_issuer_still_verifies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The issuer is only a label: an authenticator set up before the rename (old label in
+    its otpauth URI) keeps producing codes that the current code accepts, and the stored
+    blob decrypts as before."""
+    secret = mfa.new_secret()
+    with monkeypatch.context() as m:
+        m.setattr(mfa, "ISSUER", OLD_ISSUER)
+        old_uri = mfa.otpauth_uri("owner@org.test", secret)
+        stored = mfa.encrypt_secret(KEYS, 7, secret)  # the users.mfa_secret column then
+    assert mfa.ISSUER == "eSIM Sheet" != OLD_ISSUER
+    old = urlsplit(old_uri)
+    assert old.path == "/eSIM%20PDF%20generator:owner@org.test"
+    assert parse_qs(old.query)["issuer"] == [OLD_ISSUER]
+    new = urlsplit(mfa.otpauth_uri("owner@org.test", secret))
+    # The same key in both URIs: only the label and the issuer differ.
+    assert {k: v for k, v in parse_qs(old.query).items() if k != "issuer"} == {
+        k: v for k, v in parse_qs(new.query).items() if k != "issuer"
+    }
+    # The authenticator: the key it read from the old QR code.
+    key = parse_qs(old.query)["secret"][0]
+    app_secret = base64.b32decode(key + "=" * (-len(key) % 8))
+    now = at(1_765_700_000)
+    code = mfa.code_at(app_secret, mfa.step_of(now))
+    assert mfa.check_code(mfa.decrypt_secret(KEYS, 7, stored), code, now, None) is not None
 
 
 # --- The stored secret -----------------------------------------------------------------------

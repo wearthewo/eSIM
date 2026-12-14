@@ -9,7 +9,33 @@
   {# htmx: no injected <style> (CSP), no eval, no scripts from responses, no history
      snapshots in localStorage, and swap 4xx/5xx responses so error messages show. #}
   <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "allowScriptTags": false, "historyEnabled": false, "historyCacheSize": 0, "responseHandling": [{"code": "204", "swap": false}, {"code": "...", "swap": true}]}'>
-  <title>{% block title %}eSIM PDF generator{% endblock %}</title>
+  {# Link previews and search engines (app/web/seo.py): only the public pages are indexable,
+     with URLs built from PUBLIC_BASE_URL and a constant path (never a query or a token).
+     The JSON-LD is a data block, never executed, so script-src 'self' does not apply. #}
+  {% if seo %}
+  <title>{{ seo.title }}</title>
+  <meta name="description" content="{{ seo.description }}">
+  <link rel="canonical" href="{{ seo.url }}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ seo.site_name }}">
+  <meta property="og:title" content="{{ seo.title }}">
+  <meta property="og:description" content="{{ seo.description }}">
+  <meta property="og:url" content="{{ seo.url }}">
+  <meta property="og:image" content="{{ seo.image_url }}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="{{ seo.image_width }}">
+  <meta property="og:image:height" content="{{ seo.image_height }}">
+  <meta property="og:image:alt" content="{{ seo.image_alt }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ seo.title }}">
+  <meta name="twitter:description" content="{{ seo.description }}">
+  <meta name="twitter:image" content="{{ seo.image_url }}">
+  <meta name="twitter:image:alt" content="{{ seo.image_alt }}">
+  <script type="application/ld+json">{{ seo.json_ld | tojson }}</script>
+  {% else %}
+  <meta name="robots" content="noindex, nofollow">
+  <title>{% block title %}eSIM Sheet{% endblock %}</title>
+  {% endif %}
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/app.css">
@@ -23,7 +49,7 @@
   {% set path = request.url.path %}
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="/">{{ brand_mark() }}eSIM PDF generator</a>
+      <a class="brand" href="/">{{ brand_mark() }}eSIM Sheet</a>
       <nav class="site-nav" aria-label="Main">
         {% if current_user.organization_id %}<a class="nav-link"{% if path == "/" %} aria-current="page"{% endif %} href="/">Upload</a>{% endif %}
         <a class="nav-link"{% if path.startswith("/history") %} aria-current="page"{% endif %} href="/history">History</a>
@@ -49,7 +75,7 @@
   {# Logged out: a centred card under the product name. #}
   <main id="main" class="auth-shell">
     <div class="auth-brand">
-      <a class="brand" href="/login">{{ brand_mark() }}eSIM PDF generator</a>
+      <a class="brand" href="/login">{{ brand_mark() }}eSIM Sheet</a>
       <p class="tagline">Turn eSIM activation codes into ready-to-send PDFs</p>
     </div>
   {% endif %}

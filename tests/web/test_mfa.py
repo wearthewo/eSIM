@@ -241,6 +241,37 @@ def test_login_with_2fa_needs_the_code(
     assert last_login == clock.now
 
 
+def test_enrolled_before_the_issuer_rename_still_logs_in(
+    browser: Browser,
+    accts: Accounts,
+    logged_in: LoggedIn,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2FA switched on while the label was "eSIM PDF generator"; after the rename to
+    "eSIM Sheet" the same authenticator still logs in (the issuer is only a label)."""
+    uris: list[str] = []
+    with monkeypatch.context() as m:
+        m.setattr(mfa, "ISSUER", "eSIM PDF generator")
+        real = mfa.otpauth_uri
+        m.setattr(mfa, "otpauth_uri", lambda *a: uris.append(real(*a)) or uris[-1])
+        with logged_in.client() as c:
+            secret, _ = enrol(c, clock)
+    assert uris and all(u.startswith("otpauth://totp/eSIM%20PDF%20generator:") for u in uris)
+    assert mfa.ISSUER == "eSIM Sheet"
+    clock.tick()  # the enrolment code's step is used
+
+    accts.sql("DELETE FROM sessions RETURNING id")
+    c = browser()
+    password_step(c)
+    page = c.get("/login/2fa")
+    assert "Enter the 6-digit code from your authenticator app." in page.text
+    assert "PDF generator" not in page.text
+    done = second_step(c, clock.code(secret))
+    assert done.status_code == 303 and done.headers["location"] == "/"
+    assert len(_sessions_of(accts, logged_in.user_id)) == 1
+
+
 def test_previous_step_is_accepted_older_is_not(
     browser: Browser, enrolled: Enrolled, clock: Clock
 ) -> None:

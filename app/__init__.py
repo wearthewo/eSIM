@@ -1,1 +1,1 @@
-"""eSIM activation-code PDF generator."""
+"""eSIM Sheet: eSIM activation codes to branded QR-code PDFs."""

@@ -219,6 +219,23 @@ def test_per_email_limit(open_app: FastAPI, browser: Browser, outbox: FakeMailer
     assert responses[-1].content == responses[0].content
 
 
+def test_confirm_page_is_noindex_without_preview_tags(
+    open_app: FastAPI, browser: Browser, outbox: FakeMailer
+) -> None:
+    """A token page: noindex, and no canonical or og:url that could carry the token
+    (app/web/seo.py); the sign-up form itself is a public, indexable page."""
+    c = visitor(browser, open_app)
+    assert 'property="og:url" content="http://testserver/signup"' in c.get("/signup").text
+    sign_up(c)
+    token = emailed_token(outbox.outbox[0])
+    for response in (c.get(f"/signup/confirm/{token}"), c.get(f"/signup/confirm/{'a' * 43}")):
+        html = response.text
+        assert '<meta name="robots" content="noindex, nofollow">' in html
+        assert 'property="og:' not in html and 'rel="canonical"' not in html
+        assert "ld+json" not in html
+        assert token not in html.split("<body", 1)[0]
+
+
 def test_a_new_link_replaces_the_earlier_one(
     open_app: FastAPI, browser: Browser, outbox: FakeMailer
 ) -> None:

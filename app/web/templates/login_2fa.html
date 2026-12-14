@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Two-factor code · eSIM PDF generator{% endblock %}
+{% block title %}Two-factor code · eSIM Sheet{% endblock %}
 {% block content %}
 <div class="card auth-card">
   <h1>Enter your code</h1>
-  <p>Open your authenticator app and enter the 6-digit code for eSIM PDF generator.</p>
+  <p>Enter the 6-digit code from your authenticator app.</p>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   <form method="post" action="/login/2fa" class="auth-form">
     <input type="hidden" name="form_token" value="{{ form_token }}">

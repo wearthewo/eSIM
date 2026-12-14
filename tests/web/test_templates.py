@@ -1,5 +1,11 @@
 """The page templates keep the strict CSP: no inline code, assets only from /static.
 
+The only exceptions are the two head elements base.html adds on the public pages
+(app/web/seo.py), checked and allowed by ``strip_seo_head`` and nowhere else: one
+``<link rel="canonical">`` with an absolute URL without query or fragment, and one
+``<script type="application/ld+json">`` data block (JSON, never executed, so the CSP's
+``script-src 'self'`` does not apply to it).
+
 - Static checks read every template and app.css (no database needed).
 - Rendered checks fetch every page as the user who can see it (need TEST_DATABASE_URL).
 - The colour tokens in app.css meet WCAG AA in the light and the dark scheme.
@@ -7,8 +13,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -36,6 +44,34 @@ CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)")
 # The only off-site URL a page may contain: the footer credit, a plain link (never loaded).
 EXTERNAL_LINKS = frozenset({"https://github.com/wearthewo"})
 EXTERNAL_ANCHOR = '<a href="{url}" rel="noopener noreferrer">'
+# The SEO head elements of base.html (app/web/seo.py); only base.html may contain them.
+JSON_LD_OPEN = '<script type="application/ld+json">'
+JSON_LD_BLOCK = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
+CANONICAL = re.compile(r'<link rel="canonical" href="([^"]*)">')
+CANONICAL_SOURCE = "{{ seo.url }}"  # the href in the template source
+JSON_LD_SOURCE = "{{ seo.json_ld | tojson }}"
+
+
+def strip_seo_head(html: str, where: str) -> str:
+    """``html`` without the canonical link and the JSON-LD block, after checking them:
+    at most one of each; the canonical URL is absolute without query or fragment, the
+    JSON-LD body is JSON with no ``<`` (so it cannot close its tag)."""
+    links = CANONICAL.findall(html)
+    assert len(links) <= 1, f"{where}: {len(links)} canonical links"
+    assert html.count('rel="canonical"') == len(links), f"{where}: unexpected canonical link"
+    for url in links:
+        if url != CANONICAL_SOURCE:
+            parts = urlsplit(url)
+            assert parts.scheme in ("http", "https") and parts.netloc, f"{where}: {url!r}"
+            assert "?" not in url and "#" not in url, f"{where}: {url!r}"
+    blocks = JSON_LD_BLOCK.findall(html)
+    assert len(blocks) <= 1, f"{where}: {len(blocks)} JSON-LD blocks"
+    assert html.count(JSON_LD_OPEN) == len(blocks), f"{where}: unclosed JSON-LD block"
+    for body in blocks:
+        assert "<" not in body, f"{where}: '<' in JSON-LD"
+        if body != JSON_LD_SOURCE:
+            assert isinstance(json.loads(body), dict), where
+    return JSON_LD_BLOCK.sub("", CANONICAL.sub("", html))
 
 
 def _source(path: Path) -> str:
@@ -44,6 +80,7 @@ def _source(path: Path) -> str:
 
 
 def _assert_no_inline_code(html: str, where: str) -> None:
+    html = strip_seo_head(html, where)
     assert "<style" not in html.lower(), f"<style> element in {where}"
     assert not STYLE_ATTR.search(html), f"style= attribute in {where}"
     assert not INLINE_SCRIPT.search(html), f"inline <script> in {where}"
@@ -52,6 +89,7 @@ def _assert_no_inline_code(html: str, where: str) -> None:
 
 
 def _assert_local_urls(html: str, where: str) -> None:
+    html = strip_seo_head(html, where)
     for ref in ASSET_REF.findall(html):
         assert ref.startswith("/static/"), f"{where} loads {ref!r} from outside /static"
     for url in EXTERNAL_LINKS:
@@ -81,7 +119,7 @@ def test_template_has_no_inline_code(path: Path) -> None:
 
 @pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
 def test_template_links_only_to_static_assets(path: Path) -> None:
-    source = _source(path)
+    source = strip_seo_head(_source(path), path.name)
     _assert_local_urls(source, path.name)
     for url in EXTERNAL_LINKS:
         source = source.replace(EXTERNAL_ANCHOR.format(url=url), "")
@@ -92,6 +130,18 @@ def test_template_links_only_to_static_assets(path: Path) -> None:
 def test_template_static_references_exist(path: Path) -> None:
     for ref in re.findall(r'"/static/([^"{]+)"', _source(path)):
         assert (STATIC_DIR / ref).is_file(), f"{path.name}: /static/{ref} does not exist"
+
+
+def test_only_base_template_has_the_seo_head() -> None:
+    """The canonical link and the JSON-LD block come from base.html (once), nowhere else."""
+    for path in TEMPLATES:
+        source = _source(path)
+        expected = 1 if path.name == "base.html" else 0
+        assert source.count(JSON_LD_OPEN) == expected, path.name
+        assert source.count('rel="canonical"') == expected, path.name
+    base = _source(TEMPLATES_DIR / "base.html")
+    assert f"{JSON_LD_OPEN}{JSON_LD_SOURCE}</script>" in base
+    assert f'<link rel="canonical" href="{CANONICAL_SOURCE}">' in base
 
 
 def test_stylesheet_loads_only_static_files() -> None:
@@ -200,9 +250,9 @@ def _assert_page_is_clean(c: TestClient, url: str, expected_status: int = 200) -
     response = c.get(url)
     assert response.status_code == expected_status, url
     assert "font-src 'self'" in response.headers["content-security-policy"]
-    html = response.text
-    _assert_no_inline_code(html, url)
-    _assert_local_urls(html, url)
+    _assert_no_inline_code(response.text, url)
+    _assert_local_urls(response.text, url)
+    html = strip_seo_head(response.text, url)
     assert html.count("<script") == html.count('<script src="/static/'), url
     for ref in sorted(set(ASSET_REF.findall(html))):
         assert c.get(ref).status_code == 200, f"{url}: {ref}"

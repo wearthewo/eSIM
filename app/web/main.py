@@ -46,7 +46,7 @@ from app.db.engine import make_engine
 from app.mail import Mailer, mailer_from
 from app.settings import Settings, SettingsError, check_web_settings, get_settings
 from app.upload_cache import UploadCache
-from app.web import account, admin, auth, forgot, history, legal, public, signup, team
+from app.web import account, admin, auth, forgot, history, legal, public, seo, signup, team
 from app.web.routes import router
 
 RETENTION_CHECK_SECONDS = 60 * 60
@@ -225,7 +225,7 @@ def create_app(
         sessions = sessionmaker(bind=engine, expire_on_commit=False)
 
     app = FastAPI(
-        title="eSIM PDF generator",
+        title="eSIM Sheet",
         debug=False,
         docs_url=None,
         redoc_url=None,
@@ -252,6 +252,7 @@ def create_app(
     app.include_router(public.router)
     app.include_router(signup.router)
     app.include_router(legal.router)
+    app.include_router(seo.router)
     app.include_router(admin.router)
     app.include_router(team.router)
     app.include_router(history.router)

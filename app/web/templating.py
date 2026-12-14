@@ -3,7 +3,8 @@
 Every template gets ``current_user`` and ``csrf_token`` (both ``None`` when not
 logged in) and ``pending_requests`` (superadmins only, else 0), set on
 ``request.state`` by ``app.web.auth.require_user``, and ``page_notice``: the text of
-``PAGE_NOTICES[?notice=]`` for a logged-in user, else ``None``.
+``PAGE_NOTICES[?notice=]`` for a logged-in user, else ``None``; and ``seo``: the head
+tags of a public page, else ``None`` (the page is noindex; app/web/seo.py).
 
 Autoescaping is on for every template (Starlette's ``Jinja2Templates`` default,
 checked by the tests). Templates never use ``|safe`` and never put user input in
@@ -21,6 +22,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.core.numbers import thousands
 from app.localtime import format_athens
+from app.web.seo import page_seo
 
 TEMPLATES_DIR: Path = Path(__file__).parent / "templates"
 
@@ -54,7 +56,7 @@ def _utc(value: datetime | None) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
-templates = Jinja2Templates(directory=TEMPLATES_DIR, context_processors=[_auth_context])
+templates = Jinja2Templates(directory=TEMPLATES_DIR, context_processors=[_auth_context, page_seo])
 templates.env.filters["utc"] = _utc
 templates.env.filters["athens"] = format_athens  # dd/mm/yyyy HH:mm, Greek time
 # Every number shown in a page: 10,000 (app/core/numbers.py). Not in attributes.

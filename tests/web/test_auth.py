@@ -50,6 +50,7 @@ from tests.web.management_routes import (
     STALE_WAYS,
     stale_form_token,
 )
+from tests.web.test_templates import strip_seo_head
 
 Browser = Callable[..., TestClient]
 NEW_PASSWORD = "a brand new synthetic passphrase"
@@ -125,7 +126,8 @@ def test_login_page_is_public_and_csp_clean(anon: TestClient) -> None:
     html = response.text
     assert 'action="/login"' in html and 'name="form_token"' in html
     assert "hx-headers" not in html and "Log out" not in html
-    assert not re.search(r"<script(?![^>]*\bsrc=)", html)
+    # The one inline script allowed is the JSON-LD data block (tests/web/test_templates.py).
+    assert not re.search(r"<script(?![^>]*\bsrc=)", strip_seo_head(html, "/login"))
     assert "<style" not in html and " style=" not in html
     assert PREAUTH_COOKIE in response.cookies
 
@@ -551,6 +553,9 @@ def test_every_app_route_is_protected_or_known_public(web_app: FastAPI) -> None:
     public = {
         "/healthz",
         "/.well-known/security.txt",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/llms.txt",
         "/login",
         "/login/2fa",
         "/signup",
@@ -595,6 +600,10 @@ def test_every_app_route_is_protected_or_known_public(web_app: FastAPI) -> None:
     [
         "/healthz",
         "/.well-known/security.txt",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/llms.txt",
+        "/static/og.png",
         "/login",
         "/privacy",
         "/terms",
