@@ -335,6 +335,28 @@ def test_template_xlsx_is_a_valid_upload(client: TestClient) -> None:
     assert "1 row read: 0 errors, 0 warnings." in html
 
 
+def test_index_links_the_sample_file(client: TestClient) -> None:
+    html = client.get("/").text
+    assert '<a href="/sample.xlsx" download>Download a sample file (30 fake eSIMs)</a>' in html
+    assert "Generate it, then upload it again to see the duplicate check." in html
+
+
+def test_sample_xlsx(client: TestClient, anon: TestClient) -> None:
+    response = client.get("/sample.xlsx")
+    assert response.status_code == 200
+    _assert_security_headers(response)
+    assert response.headers["content-type"] == routes.XLSX_MEDIA_TYPE
+    assert response.headers["content-disposition"] == 'attachment; filename="esim_sample_30.xlsx"'
+    assert client.get("/sample.xlsx").content == response.content  # deterministic
+    assert response.content == sheets.build_sample()
+
+    html = client.post("/validate", files={"file": ("esim_sample_30.xlsx", response.content)}).text
+    assert "30 rows read: 0 errors, 0 warnings." in html
+
+    login = anon.get("/sample.xlsx")  # only for logged-in users
+    assert login.status_code == 303 and login.headers["location"] == "/login"
+
+
 def test_validate_shows_excel_scientific_message(client: TestClient) -> None:
     # What a CSV looks like after Excel turned the ICCID column into numbers.
     data = b"iccid,activation_code\n8.999E+18,LPA:1$smdp.example.invalid$TEST-0001-AAAA-BBBB\n"

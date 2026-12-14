@@ -175,6 +175,21 @@ def validate_activation_code(value: str) -> str | None:
     return None
 
 
+def luhn_check_digit(payload: str) -> str:
+    """The Luhn check digit that makes ``payload + digit`` pass ``luhn_ok``."""
+    if not _DIGITS.fullmatch(payload):
+        raise ValueError("payload must be digits")
+    total = 0
+    for i, ch in enumerate(reversed(payload)):
+        d = ord(ch) - 48
+        if i % 2 == 0:  # these positions are doubled once the check digit is appended
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return str((10 - total % 10) % 10)
+
+
 def luhn_ok(digits: str) -> bool:
     """Return True if the digit string passes the Luhn mod-10 check."""
     if not _DIGITS.fullmatch(digits):

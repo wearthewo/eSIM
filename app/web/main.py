@@ -44,9 +44,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.auth import retention
 from app.db.engine import make_engine
 from app.mail import Mailer, mailer_from
-from app.settings import Settings, check_web_settings, get_settings
+from app.settings import Settings, SettingsError, check_web_settings, get_settings
 from app.upload_cache import UploadCache
-from app.web import account, admin, auth, forgot, history, legal, public, team
+from app.web import account, admin, auth, forgot, history, legal, public, signup, team
 from app.web.routes import router
 
 RETENTION_CHECK_SECONDS = 60 * 60
@@ -215,6 +215,11 @@ def create_app(
     check_web_settings(settings)
     if mailer is _FROM_SETTINGS:
         mailer = mailer_from(settings)
+    if settings.signup_open and mailer is None:
+        # Sign-up links are only ever sent by email (never shown on a page).
+        raise SettingsError(
+            "Refusing to start: SIGNUP_MODE is open but email is off (set EMAIL_BACKEND=resend)"
+        )
     if sessions is None and settings.database_url is not None:  # checked just above
         engine = make_engine(settings.database_url.reveal())
         sessions = sessionmaker(bind=engine, expire_on_commit=False)
@@ -245,6 +250,7 @@ def create_app(
     app.include_router(forgot.router)
     app.include_router(account.router)
     app.include_router(public.router)
+    app.include_router(signup.router)
     app.include_router(legal.router)
     app.include_router(admin.router)
     app.include_router(team.router)

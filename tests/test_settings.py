@@ -509,3 +509,54 @@ def test_bad_performance_settings_are_rejected(name: str, value: str) -> None:
         load_settings({name: value})
     # The message names the variable and its range, never the value given.
     assert re.fullmatch(rf"{name} must be a whole number from \d+ to \d+", str(raised.value))
+
+
+# --- self sign-up ----------------------------------------------------------------------
+
+
+def test_signup_defaults_keep_accounts_invitation_only() -> None:
+    settings = load_settings({})
+    assert settings.signup_mode == "approval" and not settings.signup_open
+    assert settings.signup_link_hours == 24
+    assert settings.signup_daily_cap == 30
+    assert settings.signup_org_daily_rows == 1_000
+    assert load_settings({}) == Settings()
+
+
+def test_signup_settings_are_read() -> None:
+    settings = load_settings(
+        {
+            "SIGNUP_MODE": " OPEN ",
+            "SIGNUP_LINK_HOURS": "48",
+            "SIGNUP_DAILY_CAP": "0",
+            "SIGNUP_ORG_DAILY_ROWS": "250",
+        }
+    )
+    assert settings.signup_open
+    assert settings.signup_link_hours == 48
+    assert settings.signup_daily_cap == 0  # no sign-up emails at all
+    assert settings.signup_org_daily_rows == 250
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SIGNUP_MODE", "public"),
+        ("SIGNUP_LINK_HOURS", "0"),
+        ("SIGNUP_LINK_HOURS", "169"),
+        ("SIGNUP_DAILY_CAP", "-1"),
+        ("SIGNUP_DAILY_CAP", "10001"),
+        ("SIGNUP_ORG_DAILY_ROWS", "10000001"),
+        ("SIGNUP_ORG_DAILY_ROWS", "1e3"),
+    ],
+)
+def test_bad_signup_settings_are_refused(name: str, value: str) -> None:
+    with pytest.raises(SettingsError, match=name):
+        load_settings({name: value})
+
+
+def test_signup_quota_bound_matches_the_admin_page() -> None:
+    from app.auth.management import MAX_DAILY_ROW_QUOTA
+    from app.settings import MAX_SIGNUP_ORG_DAILY_ROWS
+
+    assert MAX_SIGNUP_ORG_DAILY_ROWS == MAX_DAILY_ROW_QUOTA

@@ -553,6 +553,8 @@ def test_every_app_route_is_protected_or_known_public(web_app: FastAPI) -> None:
         "/.well-known/security.txt",
         "/login",
         "/login/2fa",
+        "/signup",
+        "/signup/confirm/{token}",
         "/invite/{token}",
         "/request-access",
         "/forgot-password",
@@ -574,6 +576,7 @@ def test_every_app_route_is_protected_or_known_public(web_app: FastAPI) -> None:
     core = {
         "/",
         "/template.xlsx",
+        "/sample.xlsx",
         "/validate",
         "/generate",
         "/logout",
@@ -617,7 +620,15 @@ def _post_routes(app: FastAPI) -> list[str]:
         for route in _routes(app)
         if "POST" in (getattr(route, "methods", None) or set())
         and route.path
-        not in {"/login", "/login/2fa", "/invite/{token}", "/request-access", "/forgot-password"}
+        not in {
+            "/login",
+            "/login/2fa",
+            "/invite/{token}",
+            "/request-access",
+            "/forgot-password",
+            "/signup",
+            "/signup/confirm/{token}",
+        }
     )
 
 

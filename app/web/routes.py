@@ -959,6 +959,7 @@ def _context(limits: Limits = DEFAULT_LIMITS, **extra: Any) -> dict[str, Any]:
         "max_logo_kb": MAX_LOGO_BYTES // 1024,
         "max_rows": limits.max_rows,
         "chunk_rows": pipeline.GENERATE_CHUNK_ROWS,
+        "sample_rows": sheets.SAMPLE_ROWS,
         "max_issues_shown": MAX_ISSUES_SHOWN,
         "max_company_chars": MAX_COMPANY_CHARS,
         "max_footer_chars": MAX_FOOTER_CHARS,
@@ -1087,6 +1088,24 @@ async def template_xlsx() -> Response:
         content=_template_xlsx(),
         media_type=XLSX_MEDIA_TYPE,
         headers={"Content-Disposition": f'attachment; filename="{TEMPLATE_FILENAME}"'},
+    )
+
+
+SAMPLE_FILENAME = f"esim_sample_{sheets.SAMPLE_ROWS}.xlsx"
+
+
+@lru_cache(maxsize=1)
+def _sample_xlsx() -> bytes:
+    return sheets.build_sample()  # deterministic, so built once per process
+
+
+@router.get("/sample.xlsx", response_model=None)
+async def sample_xlsx() -> Response:
+    """GET /sample.xlsx: a sample upload of fake eSIMs that passes every check."""
+    return Response(
+        content=_sample_xlsx(),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{SAMPLE_FILENAME}"'},
     )
 
 

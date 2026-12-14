@@ -38,6 +38,8 @@ hand out eSIMs to their guests.
 **Upload and validation**
 - CSV (UTF-8, with or without BOM, comma or semicolon) or XLSX, up to 10,000 rows and
   5 MB per upload. A downloadable Excel template has every column formatted as text.
+- A sample file to try it at once: 30 fake eSIMs (XLSX, made in memory by the app) that
+  pass every check. Generate it, then upload it again to see the duplicate check.
 - Every row is checked before any PDF is made:
   - ICCID: digits only, 19 or 20 digits, Luhn check digit; a warning if it does not start
     with the `89` telecom prefix.
@@ -83,8 +85,10 @@ hand out eSIMs to their guests.
   row stays, marked as voided.
 
 **Accounts and organizations**
-- Invite-only. A public "Request access" form goes to the platform administrator, who
-  approves it: that creates the organization and emails its owner an invitation.
+- Invite-only by default. A public "Request access" form goes to the platform
+  administrator, who approves it: that creates the organization and emails its owner an
+  invitation. With `SIGNUP_MODE=open` (the live demo) people sign up themselves and
+  confirm their email instead (see "Sign-up").
 - Organizations have several users with two roles. Owners invite and manage their team
   and can void batches. Members upload and see the history.
 - A daily row quota per organization (default 20,000), adjustable by the administrator.
@@ -96,13 +100,14 @@ hand out eSIMs to their guests.
 - Two-factor authentication (TOTP, any authenticator app) with 10 one-time recovery codes.
   It is required for administrators and optional for everyone else.
 - Passwords hashed with argon2id. Sign-in pauses after repeated wrong passwords or codes.
-- Rate limits on sign-in, password reset and access requests.
+- Rate limits on sign-in, password reset, access requests and sign-up.
 - CSRF tokens on every form, a strict Content-Security-Policy, HSTS and `__Host-` secure
   cookies in production.
 - Every URL with an ID is checked against the user's organization. Other organizations'
   IDs give 404.
 
-**Email** (Resend): invitations, reset links, "Forgot password?" and new-request alerts.
+**Email** (Resend): invitations, reset links, "Forgot password?", sign-up confirmations
+and new-request alerts.
 Plain text plus simple HTML, no images, no tracking, never any codes or customer data.
 
 **Privacy and legal:** a Privacy Policy and Terms of Use whose retention periods are
@@ -592,6 +597,9 @@ What the free demo means:
 - **1,000 rows per upload.** `render.yaml` sets `MAX_ROWS=1000`. The upload page,
   /terms and the "Too many rows" message show the configured value. The product limit,
   the code default used locally and in the tests, stays 10,000.
+- **Open sign-up.** `render.yaml` sets `SIGNUP_MODE=open`: visitors create their own
+  organization (1,000 rows a day) after confirming their email, at most 30 sign-up
+  emails a day in total. This needs email on (see "Sign-up").
 - **No Shell.** Admin commands run from your own machine against Neon (see "Admin
   commands" below).
 - **Neon suspends idle compute** after about 5 minutes and wakes on the next query. The
@@ -845,6 +853,79 @@ Outlook.
 
 </details>
 
+## Sign-up
+
+`SIGNUP_MODE` decides how accounts are made:
+
+- **`approval`** (the code default, used locally and in the tests): invitation only.
+  Visitors use the "Request access" form; the platform administrator approves the
+  request, which creates the organization and emails its owner an invitation.
+- **`open`** (the live demo, set in `render.yaml`): anyone can create an organization
+  with an email address they confirm. `/request-access` redirects to `/signup`, and the
+  login page links there. The app refuses to start in open mode with
+  `EMAIL_BACKEND=none`, because the confirmation link is only ever sent by email.
+
+<details>
+<summary><b>How open sign-up works, its limits and settings</b></summary>
+
+1. `/signup` asks for a work email and an organization name. The form has the same
+   protection as the other public forms: a signed form token tied to the pre-auth
+   cookie, a honeypot field, and a friendly re-render when the form timed out.
+2. The answer is always the same page: "Check your email to finish signing up. The link
+   is valid for 24 hours."
+   - It is the same for a new address, an address that already has an account (no
+     email is sent), and a request stopped by a limit.
+   - The email goes out after the response, so the response time reveals nothing
+     either.
+3. The email contains fixed text, the link and its validity only. It never includes the
+   organization name or anything else typed on the form, so the form cannot be used to
+   send chosen words to someone else's inbox.
+4. The link opens the set-password page, which shows the email and the organization
+   name. Setting the password creates, in one transaction:
+   - a new organization (always a new one, even if another has the same name);
+   - its owner;
+   - the session.
+   The person is then signed in.
+5. A used, expired or unknown link, or an address that became an account in the
+   meantime, shows "This sign-up link is not valid", with a button back to /signup.
+6. If sending fails, the reason is logged and an `email_failed` row is audited. The
+   link is never shown anywhere (unlike invitations); the person can try again later.
+
+The database keeps a pending sign-up row:
+- the email, the organization name and the SHA-256 of the random link;
+- its expiry and when it was used.
+
+It holds no password, and no account exists before the link is used. Used or expired
+rows are deleted by the daily purge 7 days after they were made. Audit rows
+(`signup_requested`, `signup_cap_reached`, `signup_completed`) carry IDs and the IP
+prefix only, never the email or the organization name. The `/signup/confirm/<token>`
+path is redacted from the access log.
+
+Limits, to protect the free CPU and Resend's 100 emails a day:
+
+| Limit | Value |
+|---|---|
+| Sign-up requests per IP prefix (/24 or /48) | 3 per hour (every request counts) |
+| Confirmation emails per address | 3 per UTC day |
+| Confirmation emails in total | `SIGNUP_DAILY_CAP` per UTC day (then `signup_cap_reached`) |
+| Daily row quota of an organization made by sign-up | `SIGNUP_ORG_DAILY_ROWS` |
+
+Over a limit, the answer is the same page and no email is sent. Existing organizations
+keep their quotas. The administrator can change any organization's quota on its admin
+page, as before.
+
+| Variable | Default | Demo (`render.yaml`) |
+|---|---|---|
+| `SIGNUP_MODE` | `approval` | `open` |
+| `SIGNUP_LINK_HOURS` | 24 (1-168) | 24 |
+| `SIGNUP_DAILY_CAP` | 30 (0 sends no sign-up emails) | 30 |
+| `SIGNUP_ORG_DAILY_ROWS` | 1,000 | 1,000 |
+
+With sign-up open, /privacy and /terms describe it too. The link's validity and the
+pending sign-ups' retention come from the code, like every other period on those pages.
+
+</details>
+
 ## Privacy and terms
 
 `/privacy` (Privacy Policy) and `/terms` (Terms of Use) are public pages
@@ -1001,7 +1082,6 @@ render.yaml     Render Blueprint (web service, Frankfurt; the database is on Neo
 
 ## Roadmap
 
-- Open sign-up, alongside the invite-only flow.
 - `delete-user` and `delete-organization` admin commands (accounts can only be disabled
   today).
 - Saved branding per organization (today it is sent with every upload and never stored).

@@ -83,6 +83,9 @@ def test_fixed_values(env: dict[str, dict[str, Any]]) -> None:
         "UPLOAD_CACHE_MB": "100",
         "GENERATE_WAIT_SECONDS": "60",
         "MAX_ROWS": "1000",  # demo limit; the code default stays 10,000
+        "SIGNUP_MODE": "open",  # needs EMAIL_BACKEND=resend (create_app checks)
+        "SIGNUP_DAILY_CAP": "30",
+        "SIGNUP_ORG_DAILY_ROWS": "1000",
     }
     # Render needs a full version here; .python-version names the minor version.
     local = (ROOT / ".python-version").read_text(encoding="utf-8").strip()

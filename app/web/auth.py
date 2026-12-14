@@ -33,8 +33,9 @@ account). Such a post may come from another site, so no other submitted text is 
 back on the page, and never a password. The request itself is still refused.
 
 Never log passwords, tokens or emails. ``RedactInviteTokens`` keeps link tokens
-out of the uvicorn access log, and ``TruncateClientAddress`` writes only the client's
-/24 or /48 there (as the audit log), never the full IP address or port.
+(``/invite/<token>``, ``/signup/confirm/<token>``) out of the uvicorn access log, and
+``TruncateClientAddress`` writes only the client's /24 or /48 there (as the audit log),
+never the full IP address or port.
 """
 
 from __future__ import annotations
@@ -429,7 +430,7 @@ def typed_email(form: dict[str, str]) -> str:
     return form.get("email", "")[: accounts.MAX_EMAIL_CHARS]
 
 
-def _logged_in_redirect(request: Request, session_token: str) -> RedirectResponse:
+def logged_in_redirect(request: Request, session_token: str) -> RedirectResponse:
     settings = _settings(request)
     response = RedirectResponse("/", status_code=303, headers=NO_STORE)
     _set_session_cookie(response, settings, session_token)
@@ -454,11 +455,13 @@ def _login_page(
         request,
         "login.html",
         LOGIN_PURPOSE,
-        # "Forgot password?" (app/web/forgot.py) only exists when email is on.
+        # "Forgot password?" (app/web/forgot.py) only exists when email is on; "Sign up"
+        # (app/web/signup.py) only with SIGNUP_MODE=open.
         {
             "error": error,
             "email": email,
             "forgot_password": request.app.state.mailer is not None,
+            "signup_open": _settings(request).signup_open,
         },
         status_code=status_code,
         form_token=form_token,
@@ -510,7 +513,7 @@ async def login(request: Request) -> Response:
         return _login_page(request, error=MSG_LOGIN_FAILED, status_code=401, form_token=form_token)
     if isinstance(result, int):
         return _second_step_redirect(request, result)
-    return _logged_in_redirect(request, result)
+    return logged_in_redirect(request, result)
 
 
 # --- /login/2fa: the second step for users with two-factor authentication ----------------
@@ -612,7 +615,7 @@ async def second_step(request: Request) -> Response:
         return _second_step_page(
             request, error=MSG_MFA_WRONG, status_code=401, form_token=form_token
         )
-    response = _logged_in_redirect(request, session_token)
+    response = logged_in_redirect(request, session_token)
     _clear_cookie(response, _settings(request), MFA_COOKIE)
     return response
 
@@ -653,14 +656,25 @@ def _link_purpose(token: str) -> str:
     return "invite:" + digest(token).hex()
 
 
-def _invalid_link(request: Request) -> HTMLResponse:
+def invalid_link_page(
+    request: Request,
+    message: str = MSG_LINK_INVALID,
+    *,
+    action_href: str = LOGIN_PATH,
+    action_label: str = "Go to the login page",
+) -> HTMLResponse:
+    """The "Link not valid" page (404) with a message and one button."""
     return templates.TemplateResponse(
         request,
         "link_invalid.html",
-        {"message": MSG_LINK_INVALID},
+        {"message": message, "action_href": action_href, "action_label": action_label},
         status_code=404,
         headers=NO_STORE,
     )
+
+
+def _invalid_link(request: Request) -> HTMLResponse:
+    return invalid_link_page(request)
 
 
 def _set_password_page(
@@ -677,7 +691,7 @@ def _set_password_page(
         "set_password.html",
         _link_purpose(token),
         {
-            "token": token,
+            "action": f"/invite/{token}",
             "email": target.email,
             "is_invite": target.is_invite,
             "error": error,
@@ -758,12 +772,12 @@ async def set_password(request: Request, token: str) -> Response:
         return _invalid_link(request)
     if isinstance(result, int):  # 2FA stays on: the code is still needed
         return _second_step_redirect(request, result)
-    return _logged_in_redirect(request, result)
+    return logged_in_redirect(request, result)
 
 
 # --- Logging --------------------------------------------------------------------------
 
-_INVITE_PATH = re.compile(r"(/invite/)[^\s/?#\"']+")
+_INVITE_PATH = re.compile(r"(/invite/|/signup/confirm/)[^\s/?#\"']+")
 
 
 def _redact(value: str) -> str:
@@ -771,7 +785,8 @@ def _redact(value: str) -> str:
 
 
 class RedactInviteTokens(logging.Filter):
-    """Replace ``/invite/<token>`` with ``/invite/[redacted]`` in log records."""
+    """Replace ``/invite/<token>`` with ``/invite/[redacted]`` (and the same for
+    ``/signup/confirm/<token>``) in log records."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):

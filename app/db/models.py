@@ -247,6 +247,28 @@ class PasswordToken(Base):
     created_at: Mapped[dt.datetime] = _created_at()
 
 
+class PendingSignup(Base):
+    """A self sign-up waiting for its email to be confirmed (``app.auth.signup``).
+
+    No password and no account yet: the organization and its owner are made only when
+    the link is used. Only the SHA-256 of the random link token is stored. Deleted with
+    the other spent links (``app.auth.retention``)."""
+
+    __tablename__ = "pending_signups"
+    __table_args__ = (_digest_check("token_hash"),)
+
+    id: Mapped[int] = _id()
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary, unique=True)
+    email: Mapped[str] = mapped_column(String(MAX_EMAIL_CHARS))
+    organization_name: Mapped[str] = mapped_column(String(MAX_NAME_CHARS))
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = _created_at(index=True)
+
+
+Index("ix_pending_signups_email_lower", func.lower(PendingSignup.email))
+
+
 class UserSession(Base):
     """A login session. Only hashes of the session and CSRF tokens are stored."""
 

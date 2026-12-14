@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Check your email · eSIM PDF generator{% endblock %}
+{% block content %}
+{# The same page for every sign-up request (new address, existing account, limits): never add the address or anything that depends on it. #}
+<div class="card auth-card">
+  <h1>Check your email</h1>
+  <p class="alert alert-success">Check your email to finish signing up. The link is valid for {{ hours | thousands }} {% if hours == 1 %}hour{% else %}hours{% endif %}.</p>
+  <p class="muted">Didn't get it? Check your spam or junk folder, or try again later.</p>
+  <a class="btn btn-block" href="/login">Back to log in</a>
+</div>
+{% endblock %}

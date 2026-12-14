@@ -47,11 +47,14 @@ Tests pass, lint clean, only the requested module changed.
 
 ## Phase 2: accounts and database
 
-- Invite-only accounts plus a public "Request access" form; no public sign-up.
+- Invite-only accounts plus a public "Request access" form (SIGNUP_MODE=approval, the
+  default). SIGNUP_MODE=open adds self sign-up with email confirmation (app/auth/signup.py);
+  the confirmation link is only ever emailed, never shown.
 - Organizations with several users (roles: owner, member) and a super-admin (me).
 - The database stores metadata only: accounts, sessions, invites, access requests,
-  batches, HMAC fingerprints of codes, audit log, usage. NEVER activation codes,
-  matching IDs, confirmation codes, uploaded files, PDFs, customer names or customer emails.
+  pending sign-ups (email, organization name, link hash), batches, HMAC fingerprints of
+  codes, audit log, usage. NEVER activation codes, matching IDs, confirmation codes,
+  uploaded files, PDFs, customer names or customer emails.
 - Branding is not stored: company name, colour, footer text and logo come with each
   upload form and are used in memory for that request. The `branding` table exists but
   nothing writes it (the Privacy Policy says branding is not stored; change both together).

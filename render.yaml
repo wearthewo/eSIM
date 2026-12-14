@@ -77,3 +77,12 @@ services:
       # (the code default, used locally and in tests) stays 10,000.
       - key: MAX_ROWS
         value: "1000"
+      # Self sign-up with email confirmation (README, "Sign-up"); needs email (resend).
+      # At most SIGNUP_DAILY_CAP confirmation emails a day in total; organizations made by
+      # sign-up get a daily quota of SIGNUP_ORG_DAILY_ROWS rows.
+      - key: SIGNUP_MODE
+        value: open
+      - key: SIGNUP_DAILY_CAP
+        value: "30"
+      - key: SIGNUP_ORG_DAILY_ROWS
+        value: "1000"

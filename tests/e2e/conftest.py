@@ -120,7 +120,9 @@ def _truncate(engine: Engine) -> None:
 
 
 @pytest.fixture(scope="module")
-def server(db_engine: Engine) -> Iterator[Server]:
+def server(db_engine: Engine, request: pytest.FixtureRequest) -> Iterator[Server]:
+    """The app on a free port. A test module can add settings with ``SERVER_ENV``
+    (for example ``{"SIGNUP_MODE": "open"}``)."""
     _truncate(db_engine)
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
@@ -136,6 +138,7 @@ def server(db_engine: Engine) -> Iterator[Server]:
             "OPERATOR_NAME": OPERATOR_NAME,
             "CONTACT_EMAIL": CONTACT_EMAIL,
             "EMAIL_FROM": "eSIM Sheet <no-reply@mail.platform.test>",
+            **getattr(request.module, "SERVER_ENV", {}),
         }
     )
     sessions = sessionmaker(bind=db_engine, expire_on_commit=False)

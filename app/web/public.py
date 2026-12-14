@@ -8,6 +8,7 @@
   email already registered) the answer is the same thank-you page, so the form never
   reveals who has an account. Only plain input mistakes are shown to the submitter.
 - Nothing about the submission is logged.
+- With ``SIGNUP_MODE=open`` both routes answer 303 to /signup (app/web/signup.py).
 - With email on and ``ADMIN_NOTIFY_EMAIL`` set, a stored request (not a honeypot,
   rate-limited or duplicate one) is announced to that address in a background task
   after the response: company name and volume band only.
@@ -19,7 +20,7 @@ import unicodedata
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.background import BackgroundTask
 
@@ -46,6 +47,7 @@ from app.web.auth import (
 from app.web.templating import templates
 
 REQUEST_ACCESS_PATH = "/request-access"
+SIGNUP_PATH = "/signup"  # app/web/signup.py
 REQUEST_ACCESS_PURPOSE = "request-access"
 HONEYPOT_FIELD = "website"
 # A 2000-character note of 3-byte characters, percent-encoded, is about 18 KB.
@@ -78,7 +80,8 @@ def _has_controls(text: str, allowed: str = "") -> bool:
     return any(unicodedata.category(ch) == "Cc" and ch not in allowed for ch in text)
 
 
-def _line(raw: str, message: str) -> str:
+def single_line(raw: str, message: str) -> str:
+    """A required one-line field of at most ``MAX_NAME_CHARS``. Raises ``FieldError``."""
     value = raw.strip()
     if not value or len(value) > MAX_NAME_CHARS:
         raise FieldError(message)
@@ -98,8 +101,8 @@ def _note(raw: str) -> str | None:
 
 def parse_fields(form: dict[str, str]) -> RequestFields:
     """Validate the submission. Raises ``FieldError``."""
-    company = _line(form.get("company_name", ""), MSG_COMPANY)
-    contact = _line(form.get("contact_name", ""), MSG_NAME)
+    company = single_line(form.get("company_name", ""), MSG_COMPANY)
+    contact = single_line(form.get("contact_name", ""), MSG_NAME)
     try:
         email = accounts.normalize_email(form.get("email", ""))
     except AdminError:
@@ -161,13 +164,23 @@ def _notify_admin(app: FastAPI, to: str, fields: RequestFields, ip: IpPrefix | N
     deliver(app.state.mailer, message, sessions=app.state.sessionmaker, audit=AuditContext(ip=ip))
 
 
-@router.get(REQUEST_ACCESS_PATH, response_class=HTMLResponse)
-async def request_access_form(request: Request) -> HTMLResponse:
-    return _form(request, {})
+def _to_signup(request: Request) -> RedirectResponse | None:
+    """With SIGNUP_MODE=open, people sign up themselves instead of requesting access."""
+    if request.app.state.settings.signup_open:
+        return RedirectResponse(SIGNUP_PATH, status_code=303, headers=NO_STORE)
+    return None
+
+
+@router.get(REQUEST_ACCESS_PATH, response_model=None)
+async def request_access_form(request: Request) -> Response:
+    return _to_signup(request) or _form(request, {})
 
 
 @router.post(REQUEST_ACCESS_PATH, response_model=None)
 async def request_access(request: Request) -> Response:
+    redirect = _to_signup(request)
+    if redirect is not None:
+        return redirect
     form = await read_small_form(request, max_bytes=MAX_REQUEST_FORM_BYTES)
     try:
         form_token = check_form(request, REQUEST_ACCESS_PURPOSE, form)

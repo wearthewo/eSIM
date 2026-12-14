@@ -32,6 +32,8 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet._writer import WorksheetWriter
 from openpyxl.writer.excel import ExcelWriter
 
+from app.core.validator import luhn_check_digit
+
 # Earliest timestamp a ZIP entry can hold; fixed so identical input gives identical bytes.
 FIXED_DATE_TIME: tuple[int, int, int, int, int, int] = (1980, 1, 1, 0, 0, 0)
 FIXED_TIMESTAMP = datetime.datetime(*FIXED_DATE_TIME)  # workbook created/modified
@@ -67,6 +69,21 @@ TEMPLATE_EXAMPLE: tuple[str, ...] = (
     "Test Plan 5GB",
     "customer@example.invalid",
 )
+
+# The sample file on the upload page (/sample.xlsx): rows that pass every check. Fake
+# ICCIDs (89 telecom prefix, 99 test issuer, valid Luhn digit, a range of their own),
+# activation codes on smdp.example.invalid, test-network IMSIs, example.com emails.
+SAMPLE_ROWS = 30
+SAMPLE_COLUMNS: tuple[str, ...] = (
+    "iccid",
+    "activation_code",
+    "imsi",
+    "msisdn",
+    "customer_name",
+    "plan_name",
+    "email",
+)
+_SAMPLE_PLANS = ("Travel 5GB", "Europe 10GB", "World 3GB")
 
 # Characters XML 1.0 cannot hold (openpyxl refuses them); removed from cell text.
 _ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -142,6 +159,30 @@ def text_xlsx(header: Sequence[str], rows: Iterable[Sequence[object]], *, title:
 def build_template() -> bytes:
     """The upload template: every supported column and one synthetic example row."""
     return text_xlsx(TEMPLATE_COLUMNS, [TEMPLATE_EXAMPLE], title=TEMPLATE_SHEET)
+
+
+def sample_rows() -> list[tuple[str, ...]]:
+    """``SAMPLE_ROWS`` synthetic rows that pass validation with no errors or warnings."""
+    rows = []
+    for n in range(1, SAMPLE_ROWS + 1):
+        payload = f"899930{n:012d}"
+        rows.append(
+            (
+                payload + luhn_check_digit(payload),
+                f"LPA:1$smdp.example.invalid$SAMPLE-{n:04d}-DEMO",
+                f"00101{n:010d}",
+                f"+3069{n:08d}",
+                f"Sample Customer {n:02d}",
+                _SAMPLE_PLANS[n % len(_SAMPLE_PLANS)],
+                f"customer{n:02d}@example.com",
+            )
+        )
+    return rows
+
+
+def build_sample() -> bytes:
+    """The sample upload: ``SAMPLE_ROWS`` fake eSIMs, deterministic bytes."""
+    return text_xlsx(SAMPLE_COLUMNS, sample_rows(), title=TEMPLATE_SHEET)
 
 
 def _save(wb: Workbook) -> bytes:

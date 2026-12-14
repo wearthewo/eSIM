@@ -43,6 +43,16 @@ _ADDRESS_RE = re.compile(_ADDRESS)
 # the name).
 _SENDER_RE = re.compile(rf"(?:[^<>\"\r\n]+ )?<{_ADDRESS}>|{_ADDRESS}")
 
+# Sign-up (app/auth/signup.py, app/web/signup.py). "approval": accounts only by invitation
+# and the "Request access" form (the default). "open": anyone can sign up with an email
+# address they confirm through a link; needs email (create_app refuses EMAIL_BACKEND=none).
+SignupMode = Literal["approval", "open"]
+SIGNUP_MODES: tuple[SignupMode, ...] = ("approval", "open")
+DEFAULT_SIGNUP_LINK_HOURS = 24
+DEFAULT_SIGNUP_DAILY_CAP = 30  # verification emails per UTC day, in total (Resend: 100/day)
+DEFAULT_SIGNUP_ORG_DAILY_ROWS = 1_000  # daily row quota of an organization made by sign-up
+MAX_SIGNUP_ORG_DAILY_ROWS = 10_000_000  # = app.auth.management.MAX_DAILY_ROW_QUOTA (tested)
+
 # Performance and limits (see README, "Size and speed"). Defaults are the product values;
 # the limits are raised only for local benchmarks (scripts/bench.py).
 DEFAULT_GENERATE_SLOTS = 1  # /generate jobs at once per process; 0.5 CPU gains nothing from 2
@@ -61,6 +71,9 @@ _INT_BOUNDS: dict[str, tuple[int, int]] = {
     "UPLOAD_CACHE_TTL_MINUTES": (1, 24 * 60),
     "MAX_ROWS": (1, 1_000_000),
     "MAX_UPLOAD_MB": (1, 1024),
+    "SIGNUP_LINK_HOURS": (1, 7 * 24),
+    "SIGNUP_DAILY_CAP": (0, 10_000),
+    "SIGNUP_ORG_DAILY_ROWS": (0, MAX_SIGNUP_ORG_DAILY_ROWS),
 }
 
 
@@ -149,6 +162,11 @@ class Settings:
     # Shown on /privacy and /terms (app/web/legal.py); required in production.
     operator_name: str | None = None  # who runs the service, e.g. a company name
     contact_email: str | None = None  # e.g. "support@esimsheet.com"
+    # Self sign-up (app/web/signup.py); "approval" keeps accounts invitation-only.
+    signup_mode: SignupMode = "approval"
+    signup_link_hours: int = DEFAULT_SIGNUP_LINK_HOURS
+    signup_daily_cap: int = DEFAULT_SIGNUP_DAILY_CAP
+    signup_org_daily_rows: int = DEFAULT_SIGNUP_ORG_DAILY_ROWS
 
     @property
     def is_production(self) -> bool:
@@ -157,6 +175,10 @@ class Settings:
     @property
     def email_enabled(self) -> bool:
         return self.email_backend != "none"
+
+    @property
+    def signup_open(self) -> bool:
+        return self.signup_mode == "open"
 
     @property
     def cookie_secure(self) -> bool:
@@ -288,6 +310,9 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     email_backend = (_optional(environ, "EMAIL_BACKEND") or "none").lower()
     if email_backend not in EMAIL_BACKENDS:
         raise SettingsError(f"EMAIL_BACKEND must be one of {', '.join(EMAIL_BACKENDS)}")
+    signup_mode = (_optional(environ, "SIGNUP_MODE") or "approval").lower()
+    if signup_mode not in SIGNUP_MODES:
+        raise SettingsError(f"SIGNUP_MODE must be one of {', '.join(SIGNUP_MODES)}")
 
     settings = Settings(
         env=env,  # type: ignore[arg-type]  # checked against ENVS above
@@ -313,6 +338,10 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         admin_notify_email=_optional(environ, "ADMIN_NOTIFY_EMAIL"),
         operator_name=_optional(environ, "OPERATOR_NAME"),
         contact_email=_optional(environ, "CONTACT_EMAIL"),
+        signup_mode=signup_mode,  # type: ignore[arg-type]  # checked above
+        signup_link_hours=_int(environ, "SIGNUP_LINK_HOURS", DEFAULT_SIGNUP_LINK_HOURS),
+        signup_daily_cap=_int(environ, "SIGNUP_DAILY_CAP", DEFAULT_SIGNUP_DAILY_CAP),
+        signup_org_daily_rows=_int(environ, "SIGNUP_ORG_DAILY_ROWS", DEFAULT_SIGNUP_ORG_DAILY_ROWS),
     )
     email_problems = _email_problems(settings)
     legal_problems = _legal_problems(settings, production=production)

@@ -4,6 +4,6 @@
 <div class="card auth-card">
   <h1>Link not valid</h1>
   <p class="error" role="alert">{{ message }}</p>
-  <a class="btn btn-block" href="/login">Go to the login page</a>
+  <a class="btn btn-block" href="{{ action_href }}">{{ action_label }}</a>
 </div>
 {% endblock %}

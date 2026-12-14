@@ -49,6 +49,16 @@ PROD_ENV = {
     "OPERATOR_NAME": OPERATOR,
     "CONTACT_EMAIL": CONTACT,
 }
+# SIGNUP_MODE=open needs email, so it comes with a (never used) Resend configuration.
+OPEN_ENV = {
+    **PROD_ENV,
+    "SIGNUP_MODE": "open",
+    "SIGNUP_LINK_HOURS": "36",
+    "SIGNUP_ORG_DAILY_ROWS": "750",
+    "EMAIL_BACKEND": "resend",
+    "RESEND_API_KEY": "re_synthetic_test_key_0123456789abcdef",
+    "EMAIL_FROM": "eSIM Sheet <no-reply@mail.example.invalid>",
+}
 PERIOD = re.compile(r'<span data-period="([a-z_]+)">([^<]*)</span>')
 LIMIT = re.compile(r'<span data-limit="([a-z_]+)">([^<]*)</span>')
 UNITS = {
@@ -79,7 +89,14 @@ def _expected(settings: Settings) -> dict[str, dt.timedelta]:
         "upload_cache": dt.timedelta(minutes=settings.upload_cache_ttl_minutes),
         "preauth_cookie": dt.timedelta(seconds=FORM_TOKEN_MAX_AGE_SECONDS),
         "mfa_cookie": dt.timedelta(seconds=MFA_STATE_MAX_AGE_SECONDS),
-    }
+    } | (
+        {
+            "signup_link": dt.timedelta(hours=settings.signup_link_hours),
+            "pending_signups": SPENT_LINK_TTL,
+        }
+        if settings.signup_open
+        else {}
+    )
 
 
 def _parse(text: str) -> dt.timedelta:
@@ -116,7 +133,9 @@ def test_pages_are_public_and_clean(url: str) -> None:
 # --- The page matches the code ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("env", [DEV_ENV, PROD_ENV], ids=["development", "production"])
+@pytest.mark.parametrize(
+    "env", [DEV_ENV, PROD_ENV, OPEN_ENV], ids=["development", "production", "signup-open"]
+)
 def test_privacy_periods_match_the_code(env: dict[str, str]) -> None:
     settings = load_settings(env)
     with _client(env) as c:
@@ -153,6 +172,36 @@ def test_cookie_table_names_the_cookies_this_server_sets(env: dict[str, str], pr
         assert f"<code>{prefix}{base}</code>" in html
     if not prefix:
         assert "__Host-" not in html
+
+
+def test_terms_signup_limit_matches_the_setting() -> None:
+    with _client(OPEN_ENV) as c:
+        html = c.get("/terms").text
+    limits = dict(LIMIT.findall(html))
+    assert limits["signup_daily_quota"] == "750"
+    assert "create an account itself with an email address it confirms" in html
+    assert "Accounts are by invitation only." not in html
+
+
+def test_signup_text_only_when_signup_is_open() -> None:
+    with _client(PROD_ENV) as c:
+        privacy, terms = c.get("/privacy").text, c.get("/terms").text
+    assert "Sign-up" not in privacy and "sign-up" not in privacy
+    assert "signup_daily_quota" not in terms
+    assert "Accounts are by invitation only." in terms
+    with _client(OPEN_ENV) as c:
+        privacy = c.get("/privacy").text
+    assert "Sign-ups waiting for confirmation" in privacy
+    assert "Sign-up confirmation:" in privacy
+    assert "never contains the organization name" in privacy
+    assert "sign-up and forgot-password forms" in privacy
+
+
+def test_privacy_names_the_database_host() -> None:
+    with _client(PROD_ENV) as c:
+        html = c.get("/privacy").text
+    assert "<strong>Neon</strong> (neon.tech): the database, in Frankfurt" in html
+    assert "hosting, database and request logs" not in html
 
 
 def test_terms_limits_match_the_code() -> None:

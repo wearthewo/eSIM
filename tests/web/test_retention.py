@@ -24,6 +24,7 @@ from app.db.models import (
     FingerprintKind,
     Invite,
     PasswordToken,
+    PendingSignup,
     UserSession,
     VolumeBand,
 )
@@ -94,11 +95,12 @@ def seed(accts: Accounts) -> dict[str, list[int]]:
         keep["sessions"] = [session(DAY, timedelta(hours=11))]
 
         def link(table: type, created: timedelta, *, used: bool, expires: timedelta) -> int:
-            extra = (
-                {"email": "user@org.test", "organization_id": org_id}
-                if table is Invite
-                else {"user_id": user_id}
-            )
+            if table is Invite:
+                extra = {"email": "user@org.test", "organization_id": org_id}
+            elif table is PendingSignup:
+                extra = {"email": "signup@org.test", "organization_name": "Signup Org (test)"}
+            else:
+                extra = {"user_id": user_id}
             return add(
                 table(
                     token_hash=digest(new_token()),
@@ -109,7 +111,12 @@ def seed(accts: Accounts) -> dict[str, list[int]]:
                 )
             )
 
-        for name, table in (("invites", Invite), ("password_tokens", PasswordToken)):
+        spent_links = (
+            ("invites", Invite),
+            ("password_tokens", PasswordToken),
+            ("pending_signups", PendingSignup),
+        )
+        for name, table in spent_links:
             link(table, 7 * DAY + MIN, used=True, expires=-5 * DAY)  # used, old
             link(table, 8 * DAY, used=False, expires=-6 * DAY)  # expired, old
             keep[name] = [
@@ -133,6 +140,7 @@ def test_purge_deletes_exactly_the_old_rows(accts: Accounts) -> None:
         "sessions": 2,
         "invites": 2,
         "password_tokens": 2,
+        "pending_signups": 2,
         # Batches and fingerprints: see test_purge_ages_batches_and_fingerprints.
         "code_fingerprints": 0,
         "batches_incomplete": 0,
@@ -241,6 +249,7 @@ def test_cli_purge_prints_counts_only(
         "sessions",
         "invites",
         "password_tokens",
+        "pending_signups",
         "code_fingerprints",
         "batches_incomplete",
         "batches_unused",

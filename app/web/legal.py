@@ -8,7 +8,9 @@ from the constant or setting that enforces it, never from text typed into the te
 - cookies: the names from ``app.web.auth`` (``__Host-`` in production) and the lifetimes
   from ``app.auth.accounts`` / ``app.auth.tokens``;
 - IP prefixes: ``app.db.ip``; limits: ``MAX_ROWS``, ``MAX_UPLOAD_MB``,
-  ``DEFAULT_DAILY_ROW_QUOTA``.
+  ``DEFAULT_DAILY_ROW_QUOTA``, ``SIGNUP_ORG_DAILY_ROWS``;
+- self sign-up (only with ``SIGNUP_MODE=open``): ``SIGNUP_LINK_HOURS`` and the spent-link
+  retention for pending sign-ups.
 
 Each period is rendered in a ``<span data-period="<key>">``, and tests/web/test_legal.py
 checks every one against the code. ``OPERATOR_NAME`` and ``CONTACT_EMAIL`` are required
@@ -35,7 +37,7 @@ from app.settings import Settings
 from app.web.auth import MFA_COOKIE, PREAUTH_COOKIE, SESSION_COOKIE, cookie_name
 from app.web.templating import templates
 
-LAST_UPDATED = dt.date(2026, 11, 22)
+LAST_UPDATED = dt.date(2026, 12, 14)
 PRIVACY_PATH = "/privacy"
 TERMS_PATH = "/terms"
 
@@ -83,6 +85,9 @@ def periods(settings: Settings) -> dict[str, str]:
         "preauth_cookie": dt.timedelta(seconds=FORM_TOKEN_MAX_AGE_SECONDS),
         "mfa_cookie": dt.timedelta(seconds=MFA_STATE_MAX_AGE_SECONDS),
     }
+    if settings.signup_open:
+        values["signup_link"] = dt.timedelta(hours=settings.signup_link_hours)
+        values["pending_signups"] = SPENT_LINK_TTL
     return {key: duration(value) for key, value in values.items()}
 
 
@@ -104,8 +109,12 @@ def cookie_rows(settings: Settings) -> list[CookieRow]:
         CookieRow(
             "preauth_cookie",
             cookie_name(settings, PREAUTH_COOKIE),
-            "Protects the sign-in, set-password, request-access and forgot-password forms "
-            "against forged submissions from other websites.",
+            (
+                "Protects the sign-in, set-password, sign-up and forgot-password forms "
+                if settings.signup_open
+                else "Protects the sign-in, set-password, request-access and forgot-password forms "
+            )
+            + "against forged submissions from other websites.",
         ),
         CookieRow(
             "mfa_cookie",
@@ -128,6 +137,8 @@ def _context(settings: Settings) -> dict[str, object]:
         "daily_quota": DEFAULT_DAILY_ROW_QUOTA,
         "max_rows": settings.max_rows,
         "max_upload_mb": settings.max_upload_mb,
+        "signup_open": settings.signup_open,
+        "signup_daily_quota": settings.signup_org_daily_rows,
     }
 
 

@@ -3,7 +3,8 @@
 - access_requests: 30 days after they were made (whatever their status).
 - audit_log: 90 days.
 - sessions: as soon as they have expired (absolute or idle limit).
-- invites and password_tokens: used or expired ones, 7 days after they were created.
+- invites, password_tokens and pending_signups: used or expired ones, 7 days after they
+  were created.
 - code_fingerprints: 12 months (``app.batches.DUPLICATE_WINDOW``).
 - batches: still ``partial`` 24 hours after they were created -> ``incomplete``; still
   ``validated`` (nothing generated) after 24 hours -> deleted (``app.batches.purge``).
@@ -31,6 +32,7 @@ from app.db.models import (
     AuditOutcome,
     Invite,
     PasswordToken,
+    PendingSignup,
     UserSession,
 )
 
@@ -64,7 +66,12 @@ def purge(db: Session, *, now: dt.datetime) -> dict[str, int]:
             ),
         ),
     }
-    for name, table in (("invites", Invite), ("password_tokens", PasswordToken)):
+    spent_links = (
+        ("invites", Invite),
+        ("password_tokens", PasswordToken),
+        ("pending_signups", PendingSignup),
+    )
+    for name, table in spent_links:
         counts[name] = _delete(
             db,
             delete(table).where(

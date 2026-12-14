@@ -16,6 +16,8 @@
   {% if not no_organization %}
   <div class="page-actions">
     <a href="/template.xlsx" download>Download template (Excel)</a>
+    <a href="/sample.xlsx" download>Download a sample file ({{ sample_rows | thousands }} fake eSIMs)</a>
+    <p class="hint sample-hint">Generate it, then upload it again to see the duplicate check.</p>
   </div>
   {% endif %}
 </div>

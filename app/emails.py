@@ -103,6 +103,29 @@ def reset(to: str, *, link: str, hours: int, base_url: str, requested: bool) -> 
     )
 
 
+def signup(to: str, *, link: str, hours: int, base_url: str) -> Message:
+    """The confirmation link of a self sign-up.
+
+    Fixed text, the link and the validity only: nothing the visitor typed on the form
+    (not the organization name), so the form cannot be used to send someone else an
+    email with chosen words in it. There is deliberately no parameter for such text."""
+    unit = "hour" if hours == 1 else "hours"
+    return _message(
+        to,
+        f"Confirm your {SITE_NAME} sign-up",
+        base_url,
+        [
+            "Hello,",
+            f"Someone (hopefully you) used this address to sign up for {SITE_NAME}. "
+            "Open the link below to confirm it and choose your password.",
+            ("Confirm and set your password", link),
+            f"The link works once and expires in {thousands(hours)} {unit}. "
+            "If you did not sign up, you can ignore this email: no account is created "
+            "without the link.",
+        ],
+    )
+
+
 def access_request(
     to: str, *, company_name: str, volume_label: str, review_url: str, base_url: str
 ) -> Message:

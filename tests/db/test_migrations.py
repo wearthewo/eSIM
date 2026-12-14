@@ -26,6 +26,7 @@ TABLES = {
     "audit_log",
     "usage",
     "mfa_recovery_codes",
+    "pending_signups",
 }
 
 # Column-name fragments that would mean storing data the database must never hold.

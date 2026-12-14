@@ -19,11 +19,15 @@
   {% if forgot_password %}<p><a href="/forgot-password">Forgot password?</a></p>{% endif %}
 </div>
 <div class="auth-links">
+  {% if signup_open %}
+  <p>No account yet? <a href="/signup">Sign up</a>.</p>
+  {% else %}
   {% if forgot_password %}
   <p>Accounts are by invitation only.</p>
   {% else %}
   <p>Accounts are by invitation only. Forgot your password? Ask your administrator for a reset link.</p>
   {% endif %}
   <p>No account yet? <a href="/request-access">Request access</a>.</p>
+  {% endif %}
 </div>
 {% endblock %}

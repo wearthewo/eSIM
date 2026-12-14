@@ -22,6 +22,9 @@
     <li><strong>Two-factor authentication:</strong> the authenticator secret, encrypted (AES-256-GCM). Recovery codes are stored only as keyed hashes (HMAC). Neither is shown again after setup.</li>
     <li><strong>Invitation and password links:</strong> a hash of the link, its expiry and whether it was used. For invitations, also the invited email address, organization and role.</li>
     <li><strong>Access requests:</strong> company name, your name, work email, expected monthly volume and your optional note.</li>
+    {% if signup_open %}
+    <li><strong>Sign-ups waiting for confirmation:</strong> the email address and organization name entered on the sign-up form, a hash of the confirmation link, its expiry and whether it was used. No password and no account exist until the link is used.</li>
+    {% endif %}
     <li><strong>Audit log:</strong> security events (sign-ins, invitations, changes to accounts and batches). Each entry has the user and organization IDs, the action, the result, the time and the first part of the IP address (an IP prefix: /{{ ipv4_prefix }} for IPv4, /{{ ipv6_prefix }} for IPv6). It never has email addresses, passwords or codes.</li>
     <li><strong>Batches:</strong> for each upload that passed the check, the file name, row and part counts, warning and error counts, status, who uploaded it and when, and whether it was voided and by whom.</li>
     <li><strong>Fingerprints:</strong> a keyed hash (HMAC-SHA256) of each ICCID and activation code that was turned into a PDF, so the same eSIM is not issued twice. The codes cannot be recovered from these.</li>
@@ -44,6 +47,9 @@
         <tr><td>Audit log</td><td>{{ legal.p(period, "audit_log") }}</td></tr>
         <tr><td>Sessions</td><td>End after {{ legal.p(period, "session_idle") }} without activity, after {{ legal.p(period, "session_absolute") }} at most, or when you log out. Removed at the next daily clean-up.</td></tr>
         <tr><td>Invitation and password links</td><td>Invitations and links from an administrator work for {{ legal.p(period, "invite_link") }}, "Forgot password" links for {{ legal.p(period, "reset_link") }}. Used or expired links are deleted {{ legal.p(period, "spent_links") }} after they were made.</td></tr>
+        {% if signup_open %}
+        <tr><td>Sign-ups waiting for confirmation</td><td>The confirmation link works for {{ legal.p(period, "signup_link") }}. Used or expired sign-ups are deleted {{ legal.p(period, "pending_signups") }} after they were made.</td></tr>
+        {% endif %}
         <tr><td>Batches that were only checked (nothing generated)</td><td>Deleted by the daily clean-up once older than {{ legal.p(period, "validated_batches") }}</td></tr>
         <tr><td>Fingerprints</td><td>{{ legal.p(period, "fingerprints") }}, or sooner if the batch is voided</td></tr>
         <tr><td>Accounts, organizations, batches with generated PDFs, usage counts</td><td>While your organization uses the service. Deleted on request.</td></tr>
@@ -54,7 +60,8 @@
 
   <h2>Who processes data for us</h2>
   <ul>
-    <li><strong>Render</strong> (render.com): hosting, database and request logs, in Frankfurt, Germany (EU).</li>
+    <li><strong>Render</strong> (render.com): hosting of the app and its request logs, in Frankfurt, Germany (EU).</li>
+    <li><strong>Neon</strong> (neon.tech): the database, in Frankfurt, Germany (EU).</li>
     <li><strong>Resend</strong> (resend.com): sends account emails from its EU region, only when email sending is switched on.</li>
     <li><strong>Cloudflare</strong> (cloudflare.com): DNS for esimsheet.com, and forwarding of mail sent to {{ legal.contact_link(contact) }}. Traffic to the app itself does not pass through Cloudflare.</li>
     <li><strong>Google</strong> (Gmail): the mailbox that receives the forwarded mail.</li>
@@ -65,6 +72,9 @@
   <ul>
     <li><strong>Invitation:</strong> your email address, a one-time link, the organization name and your role.</li>
     <li><strong>Password reset:</strong> your email address and a one-time link.</li>
+    {% if signup_open %}
+    <li><strong>Sign-up confirmation:</strong> your email address, a one-time link and how long it is valid. It never contains the organization name or anything else typed on the form.</li>
+    {% endif %}
     <li><strong>New access request</strong> (to us only): the company name and expected volume.</li>
   </ul>
   <p>Emails have no images and no tracking. They never contain activation codes or anything from your uploads.</p>
