@@ -548,6 +548,7 @@ def invite(
             role=role,
             expires_at=now + LINK_TTL,
             created_by=created_by,
+            created_at=now,  # the owner-invite limits count by this day (app.auth.management)
         )
     )
     db.flush()

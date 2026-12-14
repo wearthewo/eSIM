@@ -228,8 +228,8 @@ A daily purge inside the app deletes what is past its period, so no cron job is 
   - At most 3 access requests per hour per IP prefix, plus a honeypot field.
 - CSRF:
   - A per-session token on every signed-in POST.
-  - Signed form tokens tied to a SameSite=Strict cookie on the sign-in, invite and
-    request-access forms.
+  - Signed form tokens tied to a SameSite=Strict cookie on the sign-in, invite,
+    request-access, forgot-password and sign-up forms.
 - HTTP headers:
   - `Content-Security-Policy` with `default-src 'none'`: scripts, styles, images and fonts
     from the app itself only.
@@ -238,6 +238,34 @@ A daily purge inside the app deletes what is past its period, so no cron job is 
 - Cookies: HttpOnly, and `__Host-` and Secure in production.
 - Request limits: upload size and row count are enforced while the body streams in, and
   form posts have their own size limits.
+- Upload bombs: a 5 MB file can still unpack to far more work, so files are checked
+  before they are parsed.
+  - XLSX: the sizes the ZIP declares are binding (Python's zipfile stops there and checks
+    the CRC). The app refuses more than 1,000 parts, a part over 32 MiB or 64 MiB in
+    total once unpacked, and a part over 1 MiB that is compressed more than 100 to 1.
+  - Every XML part is then streamed through expat at constant memory, before openpyxl
+    sees the file: no DOCTYPE or entities, at most 2 million elements a part and 3
+    million in all, no row over 16,384 cells (Excel's own limit), and no sheet with more
+    rows than the row limit plus 10,000 empty ones. A tiny sheet that only jumps to row
+    5,000,000 is refused in about 0.1 s.
+  - CSV is read row by row, never whole: the same limits on cells per row and empty
+    rows apply.
+  - Any cell of a known column longer than 1,000 characters is refused, and the message
+    never repeats the value.
+- One file is checked at a time per process (`VALIDATE_SLOTS`, see
+  [Size and speed](#size-and-speed)), separately from PDF generation.
+- Team invites: owners can invite at most `INVITE_DAILY_LIMIT` (10) addresses per
+  organization per UTC day, and all owners together at most `INVITE_DAILY_CAP_TOTAL` (30),
+  because anyone can become an owner while sign-up is open and each invite is an email.
+  Both limits are checked under one database lock. Over either, the page says "Daily
+  invite limit reached. Try again tomorrow." and never says which limit it was.
+  Superadmin invites never count and are never limited.
+- Inviting an address that belongs to another organization (or to the administrator)
+  gives the generic "This email can't be invited." and writes an `invite_refused` audit
+  row without the address. Accepted leak: an owner can still tell that such an address
+  cannot be invited here (and the answer comes back faster when no email is sent), but
+  not why, and refusals count toward the organization's daily limit, so at most 10
+  addresses a day can be probed this way.
 - Organization scoping: every route that takes an ID checks the organization and answers
   404 for anyone else's.
 
@@ -779,11 +807,15 @@ What it sends:
   - The link works once and expires in 1 hour.
   - At most 3 links per hour per account, and 3 requests per hour per IP prefix.
   - A reset never switches two-factor authentication off: the code is still needed.
-- **New access requests** go to `ADMIN_NOTIFY_EMAIL` (if set), with the company name
-  and volume band only.
+- **New access requests** go to `ADMIN_NOTIFY_EMAIL` (if set), with the volume band and
+  a link to /admin/requests only. The company and contact details are on that page.
 
 Emails are plain text plus simple HTML. They have no images and no tracking, and never
-contain activation codes or customer data. Each ends with
+contain activation codes or customer data. They never contain text a user typed either:
+no organization or company name, no person's name, no note. Only fixed text, our own
+labels (role, volume band), the link, its validity and the footer, so no form can be
+used to put chosen words into someone's inbox. An invitation says "join an organization
+on eSIM Sheet as a member"; the person sees which organization once signed in. Each ends with
 `eSIM Sheet · <PUBLIC_BASE_URL>`. Addresses, links, message text and the API key are
 never logged.
 
@@ -909,6 +941,8 @@ Limits, to protect the free CPU and Resend's 100 emails a day:
 | Confirmation emails per address | 3 per UTC day |
 | Confirmation emails in total | `SIGNUP_DAILY_CAP` per UTC day (then `signup_cap_reached`) |
 | Daily row quota of an organization made by sign-up | `SIGNUP_ORG_DAILY_ROWS` |
+| Team invites per organization (owners) | `INVITE_DAILY_LIMIT` per UTC day |
+| Team invites by all owners together | `INVITE_DAILY_CAP_TOTAL` per UTC day |
 
 Over a limit, the answer is the same page and no email is sent. Existing organizations
 keep their quotas. The administrator can change any organization's quota on its admin
@@ -920,6 +954,13 @@ page, as before.
 | `SIGNUP_LINK_HOURS` | 24 (1-168) | 24 |
 | `SIGNUP_DAILY_CAP` | 30 (0 sends no sign-up emails) | 30 |
 | `SIGNUP_ORG_DAILY_ROWS` | 1,000 | 1,000 |
+| `INVITE_DAILY_LIMIT` | 10 (1-1,000) | 10 |
+| `INVITE_DAILY_CAP_TOTAL` | 30 (1-10,000) | 30 |
+
+The invite limits count invites created by owners since 00:00 UTC (re-inviting the same
+address counts again); the organization limit also counts its refused invites. Invites
+by the administrator never count. 30 sign-up emails plus 30 owner invites leave about 40
+of Resend's 100 free emails a day for reset links and "Forgot password?".
 
 With sign-up open, /privacy and /terms describe it too. The link's validity and the
 pending sign-ups' retention come from the code, like every other period on those pages.
@@ -1058,6 +1099,13 @@ being generated queues for up to GENERATE_WAIT_SECONDS (default 60) instead of b
 refused at once. One part of 500 Greek-name rows takes about 15-18 s on Starter
 (measured on Render Starter, see above), so a second user's part waits its turn behind one
 running part. Only after the wait does it get 503 "Server busy" with `Retry-After: 60`.
+
+**Checking a file** (/validate) has its own slots, separate from generation:
+VALIDATE_SLOTS (default 1) files are checked at once per process. The upload is
+received first, then waits up to VALIDATE_WAIT_SECONDS (default 15) for a slot; after
+that it gets 503 "The server is busy checking another file. Try again in a moment." with
+`Retry-After: 15`. A 10,000-row file is checked in about 1 s, so the wait is normally
+short, and a burst of uploads cannot hold every worker thread (which sign-in also uses).
 
 </details>
 

@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from app.core import parser
 from app.core.models import EsimRecord, ParseError
-from tests.conftest import synthetic_csv
+from tests.conftest import (
+    SHEET1,
+    SHEET_HEAD,
+    SHEET_TAIL,
+    synthetic_csv,
+    synthetic_iccid,
+    xlsx_with_member,
+    xlsx_with_sheet_xml,
+)
 
 AC1 = "LPA:1$smdp.example.invalid$TEST-0001-AAAA-BBBB"
 AC2 = "LPA:1$smdp.example.invalid$TEST-0002-AAAA-BBBB"
@@ -633,3 +643,291 @@ def test_too_many_rows_error_has_no_secrets(too_many_rows_csv) -> None:
     with pytest.raises(ParseError) as exc:
         parser.parse_csv(too_many_rows_csv)
     _assert_no_secrets(exc)
+
+
+# --- size and decompression bombs (synthetic) ---------------------------------------------
+
+
+@pytest.fixture
+def load_spy(monkeypatch) -> list[int]:
+    """Counts calls of ``openpyxl.load_workbook`` (the parser imports it when called)."""
+    import openpyxl
+
+    calls: list[int] = []
+    real = openpyxl.load_workbook
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(openpyxl, "load_workbook", spy)
+    return calls
+
+
+SCAN_LIMIT = parser.MAX_ROWS + parser.MAX_EMPTY_ROWS  # rows read, blank ones included
+
+
+def _cell_row(number: int, value: str = "x") -> bytes:
+    return (
+        f'<row r="{number}"><c r="A{number}" t="inlineStr"><is><t>{value}</t></is></c></row>'
+    ).encode()
+
+
+def _forge_declared_size(data: bytes, name: str, size: int) -> bytes:
+    """``data`` with the central directory's uncompressed size of ``name`` set to ``size``."""
+    out = bytearray(data)
+    pos = out.find(b"PK\x01\x02")
+    while pos != -1:
+        name_len = int.from_bytes(out[pos + 28 : pos + 30], "little")
+        if out[pos + 46 : pos + 46 + name_len] == name.encode():
+            out[pos + 24 : pos + 28] = size.to_bytes(4, "little")
+            return bytes(out)
+        pos = out.find(b"PK\x01\x02", pos + 4)
+    raise AssertionError(f"{name} not in the central directory")
+
+
+def _realistic_rows(count: int) -> list[list[object]]:
+    rows: list[list[object]] = [
+        [
+            "iccid",
+            "activation_code",
+            "confirmation_code",
+            "imsi",
+            "msisdn",
+            "customer_name",
+            "plan_name",
+            "email",
+            "notes",
+        ]
+    ]
+    for i in range(count):
+        rows.append(
+            [
+                synthetic_iccid(i + 1),
+                f"LPA:1$smdp.example.invalid$TEST-{i:06d}-AAAA-BBBB-CCCC-DDDD",
+                f"C{i:07d}",
+                f"00101{i:010d}",
+                f"+3069{i:08d}",
+                f"Test Customer Number {i}",
+                "Unlimited 10GB 30 days",
+                f"user{i}@example.invalid",
+                "some free text note " * 3,
+            ]
+        )
+    return rows
+
+
+def test_ratio_bomb_is_refused_before_openpyxl(load_spy) -> None:
+    data = xlsx_with_member(SHEET1, SHEET_HEAD + b" " * (2 * 1024 * 1024) + SHEET_TAIL)
+    assert len(data) < 20_000  # a few KB that unpack to 2 MB
+    with pytest.raises(ParseError, match="compressed unusually tightly"):
+        parser.parse_xlsx(data)
+    assert load_spy == []
+
+
+def test_member_over_its_size_cap_is_refused(monkeypatch, load_spy) -> None:
+    monkeypatch.setattr(parser, "XLSX_MAX_MEMBER_BYTES", 64 * 1024)
+    stored = xlsx_with_member("xl/extra.bin", bytes(range(256)) * 400, compression=0)
+    with pytest.raises(ParseError, match="too large once unpacked"):
+        parser.parse_xlsx(stored)
+    assert load_spy == []
+
+
+def test_total_over_its_cap_is_refused(monkeypatch, load_spy) -> None:
+    monkeypatch.setattr(parser, "XLSX_MAX_TOTAL_BYTES", 64 * 1024)
+    blob = bytes(range(256)) * 160  # 40 KB, under the member cap
+    data = xlsx_with_member("xl/a.bin", blob, compression=0)
+    data = xlsx_with_member("xl/b.bin", blob, base=data, compression=0)
+    with pytest.raises(ParseError, match="too large once unpacked"):
+        parser.parse_xlsx(data)
+    assert load_spy == []
+
+
+def test_too_many_members_are_refused(load_spy) -> None:
+    import zipfile
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for i in range(parser.XLSX_MAX_MEMBERS + 1):
+            zf.writestr(f"x/{i}.bin", b"")
+    with pytest.raises(ParseError, match="parts"):
+        parser.parse_xlsx(out.getvalue())
+    assert load_spy == []
+
+
+def test_forged_declared_size_cannot_unpack_more(load_spy) -> None:
+    """The checks use the sizes the zip declares; zipfile stops there and checks the CRC."""
+    bomb = xlsx_with_member(SHEET1, SHEET_HEAD + b" " * (4 * 1024 * 1024) + SHEET_TAIL)
+    with pytest.raises(ParseError, match="corrupt"):
+        parser.parse_xlsx(_forge_declared_size(bomb, SHEET1, 100))
+    assert load_spy == []
+
+
+def test_row_number_gap_is_cut_off(iter_rows_spy) -> None:
+    """openpyxl yields an empty row for each skipped number: 4 KB could cost minutes."""
+    for number in (5_000_000, 10**15):
+        data = xlsx_with_sheet_xml(_cell_row(number))
+        assert len(data) < 10_000
+        with pytest.raises(ParseError, match=f"more than {SCAN_LIMIT:,} rows, counting empty"):
+            parser.parse_xlsx(data)
+        assert iter_rows_spy[-1]["yielded"] <= SCAN_LIMIT + 1
+
+
+def test_empty_rows_over_the_cap_are_refused_before_openpyxl(load_spy) -> None:
+    """openpyxl reads every row of a sheet without <dimension> when it loads."""
+    empty = b"".join(b'<row r="%d"/>' % n for n in range(2, SCAN_LIMIT + 3))
+    with pytest.raises(ParseError, match=f"sheet .* more than {SCAN_LIMIT:,} rows, counting"):
+        parser.parse_xlsx(xlsx_with_sheet_xml(empty))
+    assert load_spy == []
+
+
+def test_row_cap_follows_max_rows(load_spy) -> None:
+    empty = b"".join(b'<row r="%d"/>' % n for n in range(2, 1_000))
+    limit = 10 + parser.MAX_EMPTY_ROWS
+    assert parser.parse_table(xlsx_with_sheet_xml(empty), "f.xlsx", max_rows=10).records == []
+    big = b"".join(b'<row r="%d"/>' % n for n in range(2, limit + 3))
+    with pytest.raises(ParseError, match=f"more than {limit:,} rows"):
+        parser.parse_table(xlsx_with_sheet_xml(big), "f.xlsx", max_rows=10)
+
+
+def test_empty_rows_up_to_the_cap_are_fine() -> None:
+    last = parser.MAX_EMPTY_ROWS + 2
+    data = xlsx_with_sheet_xml(_cell_row(last, ICCID1))
+    assert [r.row_number for r in parser.parse_xlsx(data)] == [last]
+
+
+def test_wide_row_is_refused_before_openpyxl(load_spy) -> None:
+    data = xlsx_with_sheet_xml(b'<row r="2">' + b"<c/>" * (parser.MAX_COLUMNS + 1) + b"</row>")
+    with pytest.raises(ParseError, match=f"more than {parser.MAX_COLUMNS:,} cells"):
+        parser.parse_xlsx(data)
+    assert load_spy == []
+
+
+def test_wide_row_in_any_part_is_refused(load_spy) -> None:
+    """openpyxl reads every sheet when it loads, not only the first."""
+    wide = SHEET_HEAD + b'<row r="2">' + b"<c/>" * (parser.MAX_COLUMNS + 1) + b"</row>"
+    data = xlsx_with_member("xl/worksheets/sheet9.xml", wide + SHEET_TAIL)
+    with pytest.raises(ParseError, match="cells"):
+        parser.parse_xlsx(data)
+    assert load_spy == []
+
+
+def test_row_of_exactly_max_columns_is_read() -> None:
+    data = xlsx_with_sheet_xml(b'<row r="2">' + b"<c/>" * parser.MAX_COLUMNS + b"</row>")
+    assert parser.parse_xlsx(data) == []  # all cells empty: a blank row
+
+
+def test_too_many_elements_in_a_part_are_refused(monkeypatch, load_spy) -> None:
+    monkeypatch.setattr(parser, "XLSX_MAX_MEMBER_NODES", 1_000)
+    styles = b'<styleSheet xmlns="x">' + b'<a b="1"/>' * 400 + b"</styleSheet>"
+    with pytest.raises(ParseError, match="too many cells or elements"):
+        parser.parse_xlsx(xlsx_with_member("xl/styles.xml", styles))
+    assert load_spy == []
+
+
+def test_too_many_elements_in_total_are_refused(monkeypatch) -> None:
+    monkeypatch.setattr(parser, "XLSX_MAX_NODES", 1_000)
+    part = b"<r>" + b"<a/>" * 600 + b"</r>"
+    data = xlsx_with_member("xl/one.xml", part)
+    with pytest.raises(ParseError, match="too many cells or elements"):
+        parser.parse_xlsx(xlsx_with_member("xl/two.xml", part, base=data))
+
+
+def test_doctype_is_refused_before_openpyxl(load_spy) -> None:
+    sheet = (
+        b'<?xml version="1.0"?><!DOCTYPE worksheet [<!ENTITY a "aaaaaaaaaa">]>'
+        + SHEET_HEAD.split(b"?>", 1)[1]
+        + SHEET_TAIL
+    )
+    with pytest.raises(ParseError, match="corrupt"):
+        parser.parse_xlsx(xlsx_with_member(SHEET1, sheet))
+    assert load_spy == []
+
+
+def test_binary_parts_are_not_scanned() -> None:
+    """Images and other non-XML parts are skipped, whatever bytes they contain."""
+    png = b"\x89PNG\r\n\x1a\n" + b"<c/>" * (parser.MAX_COLUMNS + 10)
+    data = xlsx_with_member("xl/media/image1.png", png)
+    assert [r.iccid for r in parser.parse_xlsx(data)] == [synthetic_iccid(1)]
+
+
+def test_realistic_large_workbook_passes(xlsx_bytes) -> None:
+    """No false positives: 10,000 rows x 9 columns unpack to about 7 MB at ratio ~15.
+    (Parsing that many rows is covered by test_parse_xlsx_stops_reading_at_limit.)"""
+    parser._check_archive(xlsx_bytes(_realistic_rows(parser.MAX_ROWS)))
+
+
+def test_realistic_large_csv_passes() -> None:
+    lines = [",".join(str(v) for v in row) for row in _realistic_rows(parser.MAX_ROWS)]
+    assert len(parser.parse_csv("\n".join(lines).encode())) == parser.MAX_ROWS
+
+
+# --- long cells and wide CSV rows ------------------------------------------------------------
+
+
+def test_long_xlsx_cell_is_refused_without_its_value(xlsx_bytes) -> None:
+    secret = "TEST-" + "x" * parser.MAX_CELL_CHARS
+    data = xlsx_bytes([["iccid", "activation_code", "customer_name"], [ICCID1, AC1, secret]])
+    with pytest.raises(ParseError, match="Row 2, column 'customer_name'") as exc:
+        parser.parse_xlsx(data)
+    assert f"{parser.MAX_CELL_CHARS:,} characters" in str(exc.value)
+    _assert_no_secrets(exc)
+
+
+def test_long_csv_cell_is_refused_without_its_value() -> None:
+    secret = "LPA:1$smdp.example.invalid$TEST-" + "x" * parser.MAX_CELL_CHARS
+    with pytest.raises(ParseError, match="Row 2, column 'activation_code'") as exc:
+        _csv(f"iccid,activation_code\n{ICCID1},{secret}\n")
+    _assert_no_secrets(exc)
+
+
+def test_cell_of_max_chars_and_long_unknown_cells_are_fine() -> None:
+    name = "n" * parser.MAX_CELL_CHARS
+    (record,) = _csv(f"iccid,activation_code,customer_name,notes\n{ICCID1},{AC1},{name},{name}x\n")
+    assert record.customer_name == name
+
+
+def test_csv_blank_lines_over_the_cap_are_refused() -> None:
+    body = "iccid,activation_code\n" + "\n" * (SCAN_LIMIT + 1)
+    with pytest.raises(ParseError, match="counting empty ones"):
+        _csv(body)
+
+
+def test_csv_of_newlines_is_refused_with_little_memory() -> None:
+    """5 MB of line breaks once cost about 390 MB (a list of every row)."""
+    import tracemalloc
+
+    data = b"iccid,activation_code\n" + b"\n" * (5 * 1024 * 1024)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ParseError, match="counting empty ones"):
+            parser.parse_csv(data)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * 1024 * 1024
+
+
+@pytest.mark.parametrize("row", [1, 2])
+def test_csv_row_over_max_columns_is_refused(row: int) -> None:
+    header = "iccid,activation_code"
+    wide = "," * parser.MAX_COLUMNS  # MAX_COLUMNS + 1 fields
+    lines = [wide, f"{ICCID1},{AC1}"] if row == 1 else [header, wide]
+    with pytest.raises(ParseError, match=f"Row {row} has more than {parser.MAX_COLUMNS:,} cells"):
+        _csv("\n".join(lines))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "iccid;activation_code\n1,2,3\n",
+        "\r\n\r\niccid,activation_code;x\n",
+        "iccid;a\x0bb,c,d\n",  # splitlines also breaks at \v and others
+        "iccid;a\u2028b,c,d\n",
+        "a,b;c;d",
+    ],
+)
+def test_delimiter_reads_the_first_line_like_splitlines(text: str) -> None:
+    first = text.lstrip("\r\n").splitlines()[0]
+    expected = ";" if first.count(";") > first.count(",") else ","
+    assert parser._detect_delimiter(text) == expected

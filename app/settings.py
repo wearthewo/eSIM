@@ -59,6 +59,15 @@ DEFAULT_GENERATE_SLOTS = 1  # /generate jobs at once per process; 0.5 CPU gains 
 # How long a /generate request waits for a free slot (queued behind running parts) before
 # it gets 503 + Retry-After.
 DEFAULT_GENERATE_WAIT_SECONDS = 60
+# /validate (parse and check a file) at once per process, and how long a request waits for
+# a free slot before it gets 503 + Retry-After. Separate from the /generate slots.
+DEFAULT_VALIDATE_SLOTS = 1
+DEFAULT_VALIDATE_WAIT_SECONDS = 15
+# Owner invites (/team/invite) per UTC day: per organization, and across all of them (each
+# sends an email; with SIGNUP_DAILY_CAP=30 this leaves room in Resend's 100 a day for
+# password resets). Superadmin invites are never limited.
+DEFAULT_INVITE_DAILY_LIMIT = 10
+DEFAULT_INVITE_DAILY_CAP_TOTAL = 30
 DEFAULT_UPLOAD_CACHE_MB = 100  # checked rows kept between /validate and /generate (0 = off)
 DEFAULT_UPLOAD_CACHE_TTL_MINUTES = 30  # after last use
 DEFAULT_MAX_ROWS = 10_000  # data rows per upload (app.core.parser.MAX_ROWS)
@@ -67,6 +76,10 @@ DEFAULT_MAX_UPLOAD_MB = 5  # data file size (app.web.routes.MAX_UPLOAD_BYTES)
 _INT_BOUNDS: dict[str, tuple[int, int]] = {
     "GENERATE_SLOTS": (1, 16),
     "GENERATE_WAIT_SECONDS": (1, 600),
+    "VALIDATE_SLOTS": (1, 16),
+    "VALIDATE_WAIT_SECONDS": (1, 600),
+    "INVITE_DAILY_LIMIT": (1, 1_000),
+    "INVITE_DAILY_CAP_TOTAL": (1, 10_000),
     "UPLOAD_CACHE_MB": (0, 4096),
     "UPLOAD_CACHE_TTL_MINUTES": (1, 24 * 60),
     "MAX_ROWS": (1, 1_000_000),
@@ -149,6 +162,10 @@ class Settings:
     generate_slots: int = DEFAULT_GENERATE_SLOTS
     # Whole seconds from the environment; a float so tests can use fractions.
     generate_wait_seconds: float = DEFAULT_GENERATE_WAIT_SECONDS
+    validate_slots: int = DEFAULT_VALIDATE_SLOTS
+    validate_wait_seconds: float = DEFAULT_VALIDATE_WAIT_SECONDS  # a float, as above
+    invite_daily_limit: int = DEFAULT_INVITE_DAILY_LIMIT
+    invite_daily_cap_total: int = DEFAULT_INVITE_DAILY_CAP_TOTAL
     upload_cache_mb: int = DEFAULT_UPLOAD_CACHE_MB
     upload_cache_ttl_minutes: int = DEFAULT_UPLOAD_CACHE_TTL_MINUTES
     max_rows: int = DEFAULT_MAX_ROWS
@@ -325,6 +342,12 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         bootstrap_superadmin_email=_optional(environ, "BOOTSTRAP_SUPERADMIN_EMAIL"),
         generate_slots=_int(environ, "GENERATE_SLOTS", DEFAULT_GENERATE_SLOTS),
         generate_wait_seconds=_int(environ, "GENERATE_WAIT_SECONDS", DEFAULT_GENERATE_WAIT_SECONDS),
+        validate_slots=_int(environ, "VALIDATE_SLOTS", DEFAULT_VALIDATE_SLOTS),
+        validate_wait_seconds=_int(environ, "VALIDATE_WAIT_SECONDS", DEFAULT_VALIDATE_WAIT_SECONDS),
+        invite_daily_limit=_int(environ, "INVITE_DAILY_LIMIT", DEFAULT_INVITE_DAILY_LIMIT),
+        invite_daily_cap_total=_int(
+            environ, "INVITE_DAILY_CAP_TOTAL", DEFAULT_INVITE_DAILY_CAP_TOTAL
+        ),
         upload_cache_mb=_int(environ, "UPLOAD_CACHE_MB", DEFAULT_UPLOAD_CACHE_MB),
         upload_cache_ttl_minutes=_int(
             environ, "UPLOAD_CACHE_TTL_MINUTES", DEFAULT_UPLOAD_CACHE_TTL_MINUTES

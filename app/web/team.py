@@ -5,6 +5,14 @@ Only owners (role owner, with an organization) may open it; members get the same
 the superadmin), and act only on members of their own organization: owners
 (themselves included) and other organizations' users give 404
 (``management.scoped_user`` with ``admin=False``).
+
+Invites never reveal that an address has an account elsewhere: such an address gets the
+generic "This email can't be invited." (400). Owner invites are limited per organization
+(INVITE_DAILY_LIMIT) and in total (INVITE_DAILY_CAP_TOTAL) per UTC day; over either, 429
+"Daily invite limit reached." Both refusals write an ``invite_refused`` audit row without
+the address (``management.audit_invite_refused``). An owner can still tell that an address
+cannot be invited, and the response is faster when no email is sent: accepted, and
+documented in the README ("Security and privacy by design").
 """
 
 from __future__ import annotations
@@ -17,6 +25,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from app.auth import management
 from app.auth.accounts import AdminError, CurrentUser
+from app.auth.management import InviteRefused
 from app.db.models import Role
 from app.web.auth import client_ip_prefix, read_small_form, require_user, sessions_of, utc_now
 from app.web.pages import (
@@ -69,19 +78,34 @@ async def invite_member(request: Request, owner: Owner) -> Response:
     email = form.get("email", "")
     if owner.organization_id is None:  # require_owner already checked
         raise not_found()
+    settings = request.app.state.settings
+    sessions, ip, now = sessions_of(request), client_ip_prefix(request), utc_now()
     try:
         token = await run_in_threadpool(
             in_transaction,
-            sessions_of(request),
+            sessions,
             management.invite_user,
             owner,
             owner.organization_id,
             email,
             Role.MEMBER,  # a submitted role is ignored: owners invite members only
             admin=False,
-            ip=client_ip_prefix(request),
-            now=utc_now(),
+            ip=ip,
+            now=now,
+            daily_limit=settings.invite_daily_limit,
+            daily_cap_total=settings.invite_daily_cap_total,
         )
+    except InviteRefused as exc:  # the invite's transaction rolled back: audit on its own
+        await run_in_threadpool(
+            in_transaction,
+            sessions,
+            management.audit_invite_refused,
+            owner,
+            owner.organization_id,
+            ip=ip,
+            now=now,
+        )
+        return await _team_page(request, owner, error=str(exc), status_code=exc.status_code)
     except AdminError as exc:
         return await _team_page(request, owner, error=str(exc), status_code=400)
     return await link_page(

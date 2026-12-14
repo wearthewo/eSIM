@@ -26,7 +26,7 @@ from app import emails
 from app.admin import link as invite_url
 from app.auth import management
 from app.auth.accounts import LINK_TTL, CurrentUser, IpPrefix
-from app.db.models import Organization, Role
+from app.db.models import Role
 from app.mail import AuditContext, deliver
 from app.web.auth import NO_STORE, client_ip_prefix, sessions_of
 from app.web.templating import templates
@@ -61,11 +61,6 @@ def redirect(url: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=303, headers=NO_STORE)
 
 
-def _org_name(db: Session, organization_id: int) -> str:
-    org = db.get(Organization, organization_id)
-    return org.name if org is not None else ""
-
-
 async def link_page(
     request: Request,
     *,
@@ -92,16 +87,10 @@ async def link_page(
     sent: bool | None = None  # None: email is off
     if mailer is not None:
         sessions = sessions_of(request)
-        if kind == "invite":
-            org_name = ""
-            if organization_id is not None:
-                org_name = await run_in_threadpool(
-                    in_transaction, sessions, _org_name, organization_id
-                )
+        if kind == "invite":  # without the organization's name: a user typed it
             message = emails.invite(
                 email,
                 link=link,
-                org_name=org_name,
                 role=(role or Role.MEMBER).value,
                 base_url=settings.public_base_url,
             )

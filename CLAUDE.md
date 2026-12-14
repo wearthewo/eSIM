@@ -97,5 +97,7 @@ Tests pass, lint clean, only the requested module changed.
 - GENERATE_SLOTS (default 1) is the number of /generate jobs at once per process: on 0.5
   CPU two jobs only halve each other's speed. MAX_ROWS (10,000) and MAX_UPLOAD_MB (5) are
   the product limits; only local benchmarks (scripts/bench.py) raise them.
+- VALIDATE_SLOTS (default 1) is the number of /validate checks at once per process, a
+  separate pool; after VALIDATE_WAIT_SECONDS (15) without a slot, 503 + Retry-After.
 - IDs in URLs. Sequential bigint IDs are fine, but the login step must check every request that takes an ID (batch, user, invite) against the user’s organization, so nobody can see another company’s data by changing /batches/41 to /batches/42
 - Never set the sqlalchemy loggers to DEBUG in production (they print row data, including emails).

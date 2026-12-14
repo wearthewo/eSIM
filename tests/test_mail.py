@@ -6,6 +6,7 @@ synthetic.
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import logging
@@ -176,14 +177,12 @@ def test_deliver_sends() -> None:
 def test_deliver_failure_is_logged_without_secrets(caplog, urlopen) -> None:
     caplog.set_level(logging.DEBUG)
     urlopen.error = _http_error(422)
-    message = emails.invite(
-        TO, link=LINK, org_name="Example Org (test)", role="owner", base_url=BASE
-    )
+    message = emails.invite(TO, link=LINK, role="owner", base_url=BASE)
     mailer = ResendMailer(Secret(API_KEY), SENDER)
     assert deliver(mailer, message, sessions=None, audit=mail.AuditContext()) is False
     assert "email not sent (HTTP 422)" in caplog.text
     logged = "\n".join(f"{r.getMessage()} {r.args!s} {r.exc_text or ''}" for r in caplog.records)
-    for secret in (API_KEY, TO, LINK, "A" * 43, message.subject, "Example Org"):
+    for secret in (API_KEY, TO, LINK, "A" * 43, message.subject):
         assert secret not in logged
 
 
@@ -205,12 +204,12 @@ URL = re.compile(r"https?://[^\s<>\"']+")
 
 def _all_messages() -> list[Message]:
     return [
-        emails.invite(TO, link=LINK, org_name="Example Org (test)", role="member", base_url=BASE),
+        emails.invite(TO, link=LINK, role="member", base_url=BASE),
+        emails.signup(TO, link=LINK, hours=24, base_url=BASE),
         emails.reset(TO, link=LINK, hours=1, base_url=BASE, requested=True),
         emails.reset(TO, link=LINK, hours=48, base_url=BASE, requested=False),
         emails.access_request(
             TO,
-            company_name="Example Telecom (test)",
             volume_label="1,000 to 10,000",
             review_url=f"{BASE}/admin/requests",
             base_url=BASE,
@@ -224,7 +223,9 @@ def test_every_email_is_plain_with_a_footer(message: Message) -> None:
     footer = f"eSIM Sheet · {BASE}"
     assert message.text.rstrip().endswith(footer)
     assert footer in message.html
-    assert message.subject.startswith(("Your invitation", "Reset your", "New access", "eSIM"))
+    assert message.subject.startswith(
+        ("Your invitation", "Reset your", "Confirm your", "New access", "eSIM")
+    )
     for forbidden in ("<img", "src=", "<script", "<link", "url(", "LPA:", "<style"):
         assert forbidden not in message.html.lower()
     # Only our own links: the one-time link, the admin page and the footer's base URL.
@@ -233,10 +234,8 @@ def test_every_email_is_plain_with_a_footer(message: Message) -> None:
 
 
 def test_invite_and_reset_say_the_right_things() -> None:
-    invite = emails.invite(
-        TO, link=LINK, org_name="Example Org (test)", role="owner", base_url=BASE
-    )
-    assert "join Example Org (test) on eSIM Sheet as an owner" in invite.text
+    invite = emails.invite(TO, link=LINK, role="owner", base_url=BASE)
+    assert "join an organization on eSIM Sheet as an owner" in invite.text
     assert LINK in invite.text and f'href="{LINK}"' in invite.html
     assert "expires in 48 hours" in invite.text
     requested = emails.reset(TO, link=LINK, hours=1, base_url=BASE, requested=True)
@@ -245,28 +244,47 @@ def test_invite_and_reset_say_the_right_things() -> None:
     assert "expires in 48 hours" in by_admin.text and "administrator" in by_admin.text
 
 
-def test_user_text_is_escaped_and_never_in_the_subject() -> None:
-    evil = '<b onmouseover="x">Evil & Co</b>'
-    invite = emails.invite(TO, link=LINK, org_name=evil, role="member", base_url=BASE)
-    request = emails.access_request(
-        TO, company_name=evil, volume_label="Over 100,000", review_url=BASE, base_url=BASE
-    )
-    for message in (invite, request):
-        assert evil not in message.html
-        assert "&lt;b onmouseover=&quot;x&quot;&gt;Evil &amp; Co&lt;/b&gt;" in message.html
-        assert "Evil" not in message.subject
+# The only inputs an email takes: the recipient, links, our own labels and numbers. A new
+# parameter for text a user typed (an organization or person's name, a note) fails here.
+EMAIL_PARAMETERS = {
+    "to",
+    "link",
+    "role",
+    "hours",
+    "requested",
+    "volume_label",
+    "review_url",
+    "base_url",
+}
 
 
-def test_access_request_email_has_company_and_band_only() -> None:
+def test_no_email_takes_text_a_user_typed() -> None:
+    templates = {
+        name: fn
+        for name, fn in vars(emails).items()
+        if inspect.isfunction(fn) and not name.startswith("_") and fn.__module__ == emails.__name__
+    }
+    assert set(templates) == {"invite", "reset", "signup", "access_request", "test_message"}
+    for name, fn in templates.items():
+        assert set(inspect.signature(fn).parameters) <= EMAIL_PARAMETERS, name
+
+
+def test_values_are_escaped_in_the_html() -> None:
+    label = '<b onmouseover="x">1 & 2</b>'
+    message = emails.access_request(TO, volume_label=label, review_url=BASE, base_url=BASE)
+    assert label not in message.html
+    assert "&lt;b onmouseover=&quot;x&quot;&gt;1 &amp; 2&lt;/b&gt;" in message.html
+
+
+def test_access_request_email_has_band_and_link_only() -> None:
     message = emails.access_request(
         TO,
-        company_name="Example Telecom (test)",
         volume_label="1,000 to 10,000",
         review_url=f"{BASE}/admin/requests",
         base_url=BASE,
     )
-    assert "Company: Example Telecom (test)" in message.text
     assert "Expected monthly volume: 1,000 to 10,000" in message.text
+    assert "Company" not in message.text
     assert "@" not in message.text  # no contact email
 
 

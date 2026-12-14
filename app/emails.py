@@ -2,9 +2,15 @@
 
 Rules: no images, no remote resources, no tracking; never activation codes,
 confirmation codes or customer data (customer names or emails from uploads). Every
-value put into the HTML is escaped. Subjects are fixed text: nothing a user typed (a
-company name, say) is ever put in a subject. Every email ends with the footer line
+value put into the HTML is escaped. Every email ends with the footer line
 ``eSIM Sheet · <PUBLIC_BASE_URL>``.
+
+No text a user typed goes into any email, neither the subject nor the body: no
+organization or company name, no person's name, no note. An email holds fixed text, our
+own labels (a role, a volume band), the link, how long it is valid and the footer, so no
+form can be used to send someone an email with chosen words in it. There is deliberately
+no parameter for such text (tests/web/test_email.py sends every kind of email with an
+organization named "Visit evil.example" and checks that it never appears).
 """
 
 from __future__ import annotations
@@ -60,15 +66,16 @@ def _message(
     return Message(to=to, subject=subject, text=text, html=html)
 
 
-def invite(to: str, *, link: str, org_name: str, role: str, base_url: str) -> Message:
-    """An invitation to an organization (approve request, admin invite, team invite)."""
+def invite(to: str, *, link: str, role: str, base_url: str) -> Message:
+    """An invitation to an organization (approve request, admin invite, team invite).
+    It does not name the organization: that name was typed by a user."""
     return _message(
         to,
         f"Your invitation to {SITE_NAME}",
         base_url,
         [
             "Hello,",
-            f"You have been invited to join {org_name} on {SITE_NAME} as "
+            f"You have been invited to join an organization on {SITE_NAME} as "
             f"{'an owner' if role == 'owner' else 'a member'}. "
             "Open the link below to choose your password.",
             ("Set your password", link),
@@ -126,18 +133,16 @@ def signup(to: str, *, link: str, hours: int, base_url: str) -> Message:
     )
 
 
-def access_request(
-    to: str, *, company_name: str, volume_label: str, review_url: str, base_url: str
-) -> Message:
-    """Tells the platform administrator about a new access request (company and volume
-    band only: no contact name, email or note)."""
+def access_request(to: str, *, volume_label: str, review_url: str, base_url: str) -> Message:
+    """Tells the platform administrator about a new access request: the volume band (our
+    label) and the review link only. The company, contact name, email and note were typed
+    by the visitor; the administrator sees them on /admin/requests."""
     return _message(
         to,
         f"New access request on {SITE_NAME}",
         base_url,
         [
             "A new access request is waiting for review.",
-            f"Company: {company_name}",
             f"Expected monthly volume: {volume_label}",
             ("Review access requests", review_url),
         ],

@@ -73,6 +73,12 @@ services:
         value: "100"
       - key: GENERATE_WAIT_SECONDS
         value: "60"
+      # Files checked (/validate) at once, separate from the /generate slot, and how long a
+      # check waits for its slot before "busy, try again in a moment" (README, "Size and speed").
+      - key: VALIDATE_SLOTS
+        value: "1"
+      - key: VALIDATE_WAIT_SECONDS
+        value: "15"
       # Demo limit per upload, shown on the upload page and /terms. The product limit
       # (the code default, used locally and in tests) stays 10,000.
       - key: MAX_ROWS
@@ -86,3 +92,10 @@ services:
         value: "30"
       - key: SIGNUP_ORG_DAILY_ROWS
         value: "1000"
+      # Owner invites (/team/invite) per UTC day: per organization and across all of them.
+      # With SIGNUP_DAILY_CAP=30 this keeps Resend's free 100 emails a day for password
+      # resets (README, "Sign-up"). Superadmin invites are never limited.
+      - key: INVITE_DAILY_LIMIT
+        value: "10"
+      - key: INVITE_DAILY_CAP_TOTAL
+        value: "30"

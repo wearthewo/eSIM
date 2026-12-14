@@ -36,14 +36,19 @@ from app.web.main import SECURITY_HEADERS
 from tests.conftest import (
     FIXTURES_DIR,
     OVERSIZE_CAP_BYTES,
+    SHEET1,
+    SHEET_HEAD,
+    SHEET_TAIL,
     read_xlsx,
     synthetic_csv,
     synthetic_iccid,
+    xlsx_with_member,
+    xlsx_with_sheet_xml,
     xlsx_xml,
 )
 from tests.core.test_email import MISSING_EMAIL_MESSAGE
 from tests.core.test_email import _valid_fixture as valid_emails_csv
-from tests.web.conftest import LoggedIn
+from tests.web.conftest import Accounts, LoggedIn
 
 FORM = {
     "company_name": "Example Telecom (test)",
@@ -1160,6 +1165,92 @@ def _set_wait(user: LoggedIn, seconds: float) -> None:
     )
 
 
+def _set_validate(user: LoggedIn, *, slots: int = 1, wait: float = 0.2) -> None:
+    """VALIDATE_SLOTS and VALIDATE_WAIT_SECONDS for this test's app."""
+    user.app.state.settings = dataclasses.replace(
+        user.app.state.settings, validate_slots=slots, validate_wait_seconds=wait
+    )
+
+
+def _post_validate(client: httpx.AsyncClient, data: bytes):
+    return client.post("/validate", files=_csv_file("v.csv", data))
+
+
+def test_validate_slots_default_to_one_with_a_short_wait(logged_in: LoggedIn) -> None:
+    assert (Settings().validate_slots, Settings().validate_wait_seconds) == (1, 15)
+    settings = logged_in.app.state.settings
+    assert (settings.validate_slots, settings.validate_wait_seconds) == (1, 15)
+
+
+def test_validate_slot_busy_gets_503(logged_in: LoggedIn, monkeypatch, fixture_bytes) -> None:
+    _set_validate(logged_in, wait=0.2)
+    gate = _Gate(routes._check)
+    monkeypatch.setattr(routes, "_check", gate)
+    data = fixture_bytes("valid_minimal.csv")
+
+    async def scenario() -> None:
+        async with _async_client(logged_in) as client:
+            first = asyncio.create_task(_post_validate(client, data))
+            assert await gate.entered()
+
+            busy = await asyncio.wait_for(_post_validate(client, data), 5)
+            assert busy.status_code == 503
+            assert routes.MSG_VALIDATE_BUSY in busy.text
+            assert 'role="alert"' in busy.text and "<html" not in busy.text  # the partial
+            assert busy.headers["retry-after"] == str(routes.VALIDATE_RETRY_AFTER_SECONDS)
+            assert busy.headers["cache-control"] == "no-store"
+            _assert_security_headers(busy)
+            assert gate.peak == 1  # the waiting request never reached the check
+
+            gate.release.set()
+            assert (await first).status_code == 200
+            assert (await _post_validate(client, data)).status_code == 200  # slot free again
+
+    asyncio.run(scenario())
+
+
+def test_validate_waits_for_a_free_slot(logged_in: LoggedIn, monkeypatch, fixture_bytes) -> None:
+    _set_validate(logged_in, wait=5)
+    gate = _Gate(routes._check)
+    monkeypatch.setattr(routes, "_check", gate)
+    data = fixture_bytes("valid_minimal.csv")
+
+    async def scenario() -> None:
+        async with _async_client(logged_in) as client:
+            first = asyncio.create_task(_post_validate(client, data))
+            assert await gate.entered()
+            waiting = asyncio.create_task(_post_validate(client, data))
+            await asyncio.sleep(0.3)
+            assert not waiting.done() and gate.running == 1  # queued, not checking
+            gate.release.set()  # well within the wait
+            responses = await asyncio.gather(first, waiting)
+            assert [r.status_code for r in responses] == [200, 200]
+            assert gate.peak == 1
+
+    asyncio.run(scenario())
+
+
+def test_validate_and_generate_slots_are_separate(
+    logged_in: LoggedIn, monkeypatch, fixture_bytes
+) -> None:
+    _set_slots(logged_in, 1)
+    _set_validate(logged_in, slots=1, wait=0.2)
+    gate = _Gate(routes._generate_part)
+    monkeypatch.setattr(routes, "_generate_part", gate)
+    data = fixture_bytes("valid_minimal.csv")
+
+    async def scenario() -> None:
+        async with _async_client(logged_in) as client:
+            job = asyncio.create_task(_post_generate(client, data, logged_in))
+            assert await gate.entered()  # the only /generate slot is taken
+            checked = await asyncio.wait_for(_post_validate(client, data), 5)
+            assert checked.status_code == 200
+            gate.release.set()
+            assert (await job).status_code == 200
+
+    asyncio.run(scenario())
+
+
 def test_generate_slots_default_to_one(logged_in: LoggedIn) -> None:
     assert Settings().generate_slots == 1
     assert logged_in.app.state.settings.generate_slots == 1
@@ -1441,6 +1532,41 @@ def test_validate_too_many_rows(client: TestClient, too_many_rows_csv: bytes) ->
     assert response.status_code == 200
     assert "Too many rows: the limit is 10,000 data rows per upload." in response.text
     assert 'id="download"' not in response.text
+
+
+def _bomb(kind: str) -> tuple[str, bytes]:
+    """Small uploads that would cost a lot to read (synthetic; app.core.parser refuses them)."""
+    if kind == "ratio":
+        return "b.xlsx", xlsx_with_member(SHEET1, SHEET_HEAD + b" " * (2 << 20) + SHEET_TAIL)
+    if kind == "row_gap":
+        return "b.xlsx", xlsx_with_sheet_xml(b'<row r="5000000"><c r="A5000000"/></row>')
+    if kind == "wide_row":
+        return "b.xlsx", xlsx_with_sheet_xml(b'<row r="2">' + b"<c/>" * 20_000 + b"</row>")
+    if kind == "long_cell":
+        return "b.csv", f"iccid,activation_code\n{synthetic_iccid(1)},{'x' * 1_001}\n".encode()
+    assert kind == "blank_lines"
+    return "b.csv", b"iccid,activation_code\n" + b"\n" * ((5 << 20) - 1_000)  # under the cap
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("ratio", "compressed unusually tightly"),
+        ("row_gap", "counting empty ones"),
+        ("wide_row", "more than 16,384 cells"),
+        ("long_cell", "the cell is longer than 1,000 characters"),
+        ("blank_lines", "counting empty ones"),
+    ],
+)
+def test_validate_refuses_upload_bombs(
+    client: TestClient, accts: Accounts, kind: str, expected: str
+) -> None:
+    name, data = _bomb(kind)
+    response = client.post("/validate", files=_csv_file(name, data))
+    assert response.status_code == 200
+    assert 'class="error" role="alert"' in response.text and expected in response.text
+    assert 'id="download"' not in response.text
+    assert accts.sql("SELECT count(*) FROM batches") == [(0,)]
 
 
 def test_demo_row_limit_comes_from_max_rows(logged_in: LoggedIn) -> None:

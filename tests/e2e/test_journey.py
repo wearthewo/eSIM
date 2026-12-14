@@ -217,16 +217,21 @@ def test_journey(journey: Journey, server: Server) -> None:
         owner.page.wait_for_selector("text=We have received your request")
         journey.shot(owner, "request-received")
 
+        # Emails hold no text a user typed: not the company, not the applicant's address.
         notice = server.mail(NOTIFY_EMAIL, "New access request")
-        assert COMPANY in notice.text and OWNER_EMAIL not in notice.text
-        sa.goto(link_in(notice, "/admin/requests"))
+        for typed in (COMPANY, OWNER_EMAIL):
+            assert typed not in notice.subject + notice.text + notice.html
+        review = link_in(notice, "/admin/requests")
+        assert review == f"{sa.base}/admin/requests"
+        sa.goto(review)
         row = sa.page.locator("tr", has_text=COMPANY)
         row.locator("button:has-text('Approve')").click()
         sa.page.wait_for_selector("text=Invitation sent to")
         journey.shot(sa, "approved")
 
         invite = server.mail(OWNER_EMAIL, "Your invitation")
-        assert COMPANY in invite.text and "as an owner" in invite.text
+        assert "as an owner" in invite.text
+        assert COMPANY not in invite.subject + invite.text + invite.html
         owner.goto(link_in(invite))
         assert_consent(owner)
         journey.shot(owner, "invite")
@@ -318,7 +323,10 @@ def test_journey(journey: Journey, server: Server) -> None:
         owner.page.wait_for_selector("text=Invitation sent to")
         journey.shot(owner, "member-invited")
         member = journey.person("member")
-        member.goto(link_in(server.mail(MEMBER_EMAIL, "Your invitation")))
+        member_invite = server.mail(MEMBER_EMAIL, "Your invitation")
+        assert "as a member" in member_invite.text
+        assert COMPANY not in member_invite.subject + member_invite.text + member_invite.html
+        member.goto(link_in(member_invite))
         assert_consent(member)
         set_password(member, MEMBER_PASSWORD)
         member.page.wait_for_url(f"{member.base}/")

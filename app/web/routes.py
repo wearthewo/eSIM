@@ -69,6 +69,8 @@ from app.settings import (
     DEFAULT_GENERATE_SLOTS,
     DEFAULT_GENERATE_WAIT_SECONDS,
     DEFAULT_UPLOAD_CACHE_TTL_MINUTES,
+    DEFAULT_VALIDATE_SLOTS,
+    DEFAULT_VALIDATE_WAIT_SECONDS,
 )
 from app.upload_cache import CachedUpload, UploadCache
 from app.web.auth import client_ip_prefix, require_user, sessions_of, utc_now
@@ -98,6 +100,11 @@ MAX_LOGO_SIDE_PX = 2000  # width and height, read from the image header before d
 # jobs (GENERATE_SLOTS, default 1) run at once per process. Further requests queue for up
 # to ``Settings.generate_wait_seconds`` (GENERATE_WAIT_SECONDS, default 60), then get a 503.
 BUSY_RETRY_AFTER_SECONDS = 60
+# Parsing and checking a file is memory-heavy too: at most ``Settings.validate_slots``
+# /validate requests (VALIDATE_SLOTS, default 1) parse at once per process, in their own
+# slots. Further ones wait up to ``Settings.validate_wait_seconds`` (VALIDATE_WAIT_SECONDS,
+# default 15), then get a 503. The upload itself is received before a slot is taken.
+VALIDATE_RETRY_AFTER_SECONDS = 15
 QUOTA_STATUS = 429  # Too Many Requests: the organization's daily row quota is used up
 
 MAX_ISSUES_SHOWN = 200  # rows of the issue table; the summary always counts them all
@@ -148,6 +155,7 @@ MSG_LOGO_DIMENSIONS = (
     "pixels. Use a smaller image."
 )
 MSG_BUSY = "Server busy, try again in a minute."
+MSG_VALIDATE_BUSY = "The server is busy checking another file. Try again in a moment."
 MSG_BAD_PART = (
     "The requested part does not match this file. Choose the file again and restart the download."
 )
@@ -969,13 +977,15 @@ def _context(limits: Limits = DEFAULT_LIMITS, **extra: Any) -> dict[str, Any]:
     }
 
 
-def _rejection_headers(status_code: int) -> dict[str, str]:
+def _rejection_headers(
+    status_code: int, retry_after: int = BUSY_RETRY_AFTER_SECONDS
+) -> dict[str, str]:
     headers = {"Cache-Control": "no-store"}
     if status_code == 413:
         # Part of the body is still unread, so the connection cannot be reused.
         headers["Connection"] = "close"
     elif status_code == 503:
-        headers["Retry-After"] = str(BUSY_RETRY_AFTER_SECONDS)
+        headers["Retry-After"] = str(retry_after)
     elif status_code == UPLOAD_NEEDED_STATUS:
         headers[UPLOAD_NEEDED_HEADER] = "1"
     return headers
@@ -994,23 +1004,47 @@ def generate_wait_seconds(request: Request) -> float:
     return settings.generate_wait_seconds if settings is not None else DEFAULT_GENERATE_WAIT_SECONDS
 
 
-def _generate_slots(request: Request) -> asyncio.Semaphore:
-    """The app's job slots on the running loop.
+def validate_slot_count(request: Request) -> int:
+    """``Settings.validate_slots`` (VALIDATE_SLOTS): /validate parses at once per process."""
+    settings = getattr(request.app.state, "settings", None)
+    return settings.validate_slots if settings is not None else DEFAULT_VALIDATE_SLOTS
 
-    One semaphore per app and event loop: an asyncio.Semaphore is bound to the loop it
-    first waits on. Uvicorn runs one loop per worker process, so in production this is
+
+def validate_wait_seconds(request: Request) -> float:
+    """``Settings.validate_wait_seconds`` (VALIDATE_WAIT_SECONDS): how long a /validate
+    request waits for a free slot before it gets 503."""
+    settings = getattr(request.app.state, "settings", None)
+    return settings.validate_wait_seconds if settings is not None else DEFAULT_VALIDATE_WAIT_SECONDS
+
+
+def _slots(request: Request, name: str, count: int) -> asyncio.Semaphore:
+    """The app's slots called ``name`` on the running loop.
+
+    One semaphore per app, name and event loop: an asyncio.Semaphore is bound to the loop
+    it first waits on. Uvicorn runs one loop per worker process, so in production this is
     one process-wide limit; tests that start their own loops get fresh semaphores.
     """
     state = request.app.state
     per_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] | None
-    per_loop = getattr(state, "generate_slots", None)
+    per_loop = getattr(state, name, None)
     if per_loop is None:
-        per_loop = state.generate_slots = weakref.WeakKeyDictionary()
+        per_loop = weakref.WeakKeyDictionary()
+        setattr(state, name, per_loop)
     loop = asyncio.get_running_loop()
     slots = per_loop.get(loop)
     if slots is None:
-        slots = per_loop[loop] = asyncio.Semaphore(generate_slot_count(request))
+        slots = per_loop[loop] = asyncio.Semaphore(count)
     return slots
+
+
+def _generate_slots(request: Request) -> asyncio.Semaphore:
+    """The /generate job slots (``GENERATE_SLOTS``)."""
+    return _slots(request, "generate_slots", generate_slot_count(request))
+
+
+def _validate_slots(request: Request) -> asyncio.Semaphore:
+    """The /validate slots (``VALIDATE_SLOTS``), separate from the /generate ones."""
+    return _slots(request, "validate_slots", validate_slot_count(request))
 
 
 def today_usage(sessions: sessionmaker[Session], organization_id: int) -> DailyUsage:
@@ -1045,13 +1079,19 @@ def _page(
     )
 
 
-def _partial(request: Request, status_code: int = 200, **extra: Any) -> HTMLResponse:
+def _partial(
+    request: Request,
+    status_code: int = 200,
+    *,
+    retry_after: int = BUSY_RETRY_AFTER_SECONDS,
+    **extra: Any,
+) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "_results.html",
         _context(limits_of(request), **extra),
         status_code=status_code,
-        headers=_rejection_headers(status_code),
+        headers=_rejection_headers(status_code, retry_after),
     )
 
 
@@ -1113,13 +1153,25 @@ async def sample_xlsx() -> Response:
 async def validate_upload(request: Request, user: User) -> HTMLResponse:
     """POST /validate (HTMX): parse, validate, check against earlier batches; return the
     ``_results.html`` partial. A file that passes gets a batch, whose id the partial puts
-    into the form for /generate, and its checked rows are kept in the upload cache."""
+    into the form for /generate, and its checked rows are kept in the upload cache.
+
+    At most ``VALIDATE_SLOTS`` files are checked at once per process. Once the upload is
+    received, the request waits up to ``validate_wait_seconds`` for a slot, then gets 503
+    with ``MSG_VALIDATE_BUSY`` and ``Retry-After``. As for /generate, the slot is held until
+    the worker thread finishes, even if the client disconnects."""
     if user.organization_id is None:
         return _partial(request, 403, error=MSG_NO_ORGANIZATION)
     try:
         upload = _data_file(await read_capped(request))
     except UploadRejected as exc:
         return _partial(request, exc.status_code, error=exc.message)
+    slots = _validate_slots(request)
+    try:
+        await asyncio.wait_for(slots.acquire(), validate_wait_seconds(request))
+    except TimeoutError:
+        return _partial(
+            request, 503, retry_after=VALIDATE_RETRY_AFTER_SECONDS, error=MSG_VALIDATE_BUSY
+        )
     try:
         results = await run_in_threadpool(
             _check,
@@ -1137,6 +1189,8 @@ async def validate_upload(request: Request, user: User) -> HTMLResponse:
         return _partial(request, error=str(exc))
     except QuotaRefused as exc:
         return _partial(request, QUOTA_STATUS, error=exc.message)
+    finally:
+        slots.release()
     return _partial(request, results=results)
 
 

@@ -8,9 +8,19 @@ from dataclasses import dataclass
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from markupsafe import escape
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
-from app.auth.management import MSG_OTHER_ACCOUNT, MSG_PENDING_OWNER
+from app.auth.management import (
+    MSG_CANT_INVITE,
+    MSG_HAS_ACCOUNT,
+    MSG_INVITE_LIMIT,
+    MSG_OTHER_ACCOUNT,
+    MSG_PENDING_OWNER,
+)
 from app.db.models import Role
+from app.settings import DEFAULT_INVITE_DAILY_CAP_TOTAL, DEFAULT_INVITE_DAILY_LIMIT
 from app.web.auth import CSRF_HEADER, MSG_FORBIDDEN
 from tests.web.conftest import Accounts, LoggedIn
 from tests.web.management_routes import (
@@ -25,6 +35,7 @@ from tests.web.management_routes import (
 )
 
 Browser = Callable[..., TestClient]
+CANT_INVITE = str(escape(MSG_CANT_INVITE))  # as the page shows it (&#39;)
 
 
 @dataclass
@@ -103,10 +114,152 @@ def test_owner_cannot_reinvite_pending_owner(team: Team, accts: Accounts) -> Non
 
 
 def test_owner_cannot_invite_another_organizations_user(team: Team, accts: Accounts) -> None:
-    response = team.client().post("/team/invite", data={"email": "stranger@org.test"})
+    response = team.client().post(
+        "/team/invite", data={"email": "stranger@org.test", "role": "member"}
+    )
+    assert response.status_code == 400
+    assert CANT_INVITE in response.text
+    assert MSG_OTHER_ACCOUNT not in response.text
+    assert count(accts, "invites") == 0
+
+
+def test_refusals_look_the_same_and_are_audited_without_the_address(
+    team: Team, accts: Accounts
+) -> None:
+    """Another organization's user and a superadmin get the same generic answer; the
+    audit row names the actor and organization only."""
+    users_before = count(accts, "users")
+    other = team.client().post("/team/invite", data={"email": "Stranger@Org.Test"})
+    superadmin = team.client().post("/team/invite", data={"email": "admin@org.test"})
+    assert other.status_code == superadmin.status_code == 400
+    assert other.text == superadmin.text
+    assert f'<p class="error" role="alert">{CANT_INVITE}</p>' in other.text
+    for page in (other, superadmin):
+        assert "stranger" not in page.text.lower()
+        assert "admin@org.test" not in page.text
+    assert count(accts, "invites") == 0
+    assert count(accts, "users") == users_before
+    refused = ("invite_refused", "failure", team.owner.user_id, None, team.org_id)
+    assert audit_actions(accts) == [refused, refused]
+    for row in accts.sql("SELECT * FROM audit_log"):
+        assert not any("@" in str(value) for value in row)  # no address in any column
+
+
+def test_owner_messages_inside_the_organization_are_unchanged(team: Team) -> None:
+    response = team.client().post("/team/invite", data={"email": "member@org.test"})
+    assert response.status_code == 400
+    assert MSG_HAS_ACCOUNT in response.text
+
+
+# --- Daily invite limits -------------------------------------------------------------------
+
+
+def shift_to_yesterday(accts: Accounts) -> None:
+    """Move every invite and audit row back one day, as if the UTC day had changed."""
+
+    def _shift(db: Session) -> None:
+        for table in ("invites", "audit_log"):
+            db.execute(text(f"UPDATE {table} SET created_at = created_at - interval '1 day'"))  # noqa: S608
+
+    accts.run(_shift)
+
+
+def owner_of_new_org(web_app: FastAPI, accts: Accounts, name: str) -> tuple[int, TestClient]:
+    org_id = accts.org(f"{name} (test)")
+    owner = accts.user(f"owner@{name.lower()}.test", org_id=org_id)
+    return org_id, LoggedIn(web_app, owner, accts.session(owner)).client(follow_redirects=False)
+
+
+def invite_many(owner: TestClient, prefix: str, n: int) -> None:
+    for i in range(n):
+        response = owner.post("/team/invite", data={"email": f"{prefix}{i}@org.test"})
+        assert response.status_code == 200, (prefix, i)
+
+
+def test_owner_invite_limit_per_organization_and_day(team: Team, accts: Accounts) -> None:
+    assert DEFAULT_INVITE_DAILY_LIMIT == 10
+    owner = team.client()
+    invite_many(owner, "new", DEFAULT_INVITE_DAILY_LIMIT)
+    users_before = count(accts, "users")
+    response = owner.post("/team/invite", data={"email": "eleventh@org.test"})
+    assert response.status_code == 429
+    assert f'<p class="error" role="alert">{escape(MSG_INVITE_LIMIT)}</p>' in response.text
+    assert count(accts, "invites") == DEFAULT_INVITE_DAILY_LIMIT
+    assert count(accts, "users") == users_before  # nothing stored
+    assert audit_actions(accts)[-1] == (
+        "invite_refused",
+        "failure",
+        team.owner.user_id,
+        None,
+        team.org_id,
+    )
+    # Re-inviting a pending member counts too (it makes a new invite).
+    assert owner.post("/team/invite", data={"email": "new0@org.test"}).status_code == 429
+
+    shift_to_yesterday(accts)  # a new UTC day starts the count again
+    assert owner.post("/team/invite", data={"email": "eleventh@org.test"}).status_code == 200
+
+
+def test_refusals_count_toward_the_organization_limit(team: Team, accts: Accounts) -> None:
+    owner = team.client()
+    for _ in range(DEFAULT_INVITE_DAILY_LIMIT):
+        assert owner.post("/team/invite", data={"email": "stranger@org.test"}).status_code == 400
+    response = owner.post("/team/invite", data={"email": "new@org.test"})
+    assert response.status_code == 429
+    assert count(accts, "invites") == 0
+
+
+def test_owner_invites_have_a_global_daily_cap(web_app: FastAPI, accts: Accounts) -> None:
+    """The 31st owner invite of the day across organizations gets 429, from an
+    organization under its own limit, with the same page as the organization limit."""
+    assert DEFAULT_INVITE_DAILY_CAP_TOTAL == 30
+    _, late = owner_of_new_org(web_app, accts, "Late")
+    accts.user("stranger@elsewhere.test", role=Role.MEMBER)  # another organization's user
+    for _ in range(DEFAULT_INVITE_DAILY_LIMIT):  # refusals: they add no user to the page
+        response = late.post("/team/invite", data={"email": "stranger@elsewhere.test"})
+        assert response.status_code == 400
+    org_limit = late.post("/team/invite", data={"email": "first@org.test"})
+    assert org_limit.status_code == 429
+
+    shift_to_yesterday(accts)  # "Late" is back under its own limit
+    for name, n in (("Alpha", 10), ("Beta", 10), ("Gamma", 9)):
+        invite_many(owner_of_new_org(web_app, accts, name)[1], name.lower(), n)
+    _, delta = owner_of_new_org(web_app, accts, "Delta")
+    invite_many(delta, "delta", 1)  # the 30th
+    assert count(accts, "invites", "created_at > now() - interval '1 hour'") == 30
+
+    global_cap = late.post("/team/invite", data={"email": "first@org.test"})
+    assert global_cap.status_code == 429
+    assert global_cap.text == org_limit.text  # never says which limit it was
+    assert delta.post("/team/invite", data={"email": "delta1@org.test"}).status_code == 429
+    assert count(accts, "invites", "created_at > now() - interval '1 hour'") == 30
+
+
+def test_superadmin_invites_never_count_and_are_never_limited(
+    team: Team, web_app: FastAPI, accts: Accounts
+) -> None:
+    admin = LoggedIn(web_app, team.superadmin, accts.session(team.superadmin)).client(
+        follow_redirects=False
+    )
+    for i in range(DEFAULT_INVITE_DAILY_CAP_TOTAL + 1):
+        response = admin.post(
+            f"/admin/orgs/{team.org_id}/invite",
+            data={"email": f"by.admin{i}@org.test", "role": "member"},
+        )
+        assert response.status_code == 200, i
+    owner = team.client()
+    invite_many(owner, "by.owner", DEFAULT_INVITE_DAILY_LIMIT)  # admin invites didn't count
+    assert owner.post("/team/invite", data={"email": "over@org.test"}).status_code == 429
+    response = admin.post(
+        f"/admin/orgs/{team.org_id}/invite", data={"email": "more@org.test", "role": "member"}
+    )
+    assert response.status_code == 200
+    # The superadmin still gets the specific message for another organization's user.
+    response = admin.post(
+        f"/admin/orgs/{team.org_id}/invite", data={"email": "stranger@org.test", "role": "member"}
+    )
     assert response.status_code == 400
     assert MSG_OTHER_ACCOUNT in response.text
-    assert count(accts, "invites") == 0
 
 
 def test_owner_invite_rejects_bad_email(team: Team, accts: Accounts) -> None:

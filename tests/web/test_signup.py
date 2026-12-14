@@ -443,6 +443,30 @@ def test_confirm_timed_out_keeps_nothing(
     assert count(accts, "users") == 0
 
 
+@pytest.mark.parametrize("bad", ["missing", "forged", "signup_form", "other_link"])
+def test_confirm_needs_its_own_form_token(
+    open_app: FastAPI, browser: Browser, accts: Accounts, outbox, bad: str
+) -> None:
+    """Refused (403, plain text, nothing made) unless the token was signed for this link."""
+    token = _requested(open_app, browser, outbox)
+    other_link = _requested(open_app, browser, outbox, email="other@example.invalid")
+    c = visitor(browser, open_app)
+    page = form_token(c.get(f"/signup/confirm/{token}").text)
+    submitted = {
+        "missing": None,
+        "forged": page[:-2] + ("AA" if not page.endswith("AA") else "BB"),
+        "signup_form": form_token(c.get("/signup").text),  # another form's genuine token
+        "other_link": form_token(c.get(f"/signup/confirm/{other_link}").text),
+    }[bad]
+    data = {"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD}
+    if submitted is not None:
+        data["form_token"] = submitted
+    response = c.post(f"/signup/confirm/{token}", data=data)
+    assert response.status_code == 403 and response.text == MSG_FORBIDDEN
+    assert SESSION_COOKIE not in response.cookies
+    assert count(accts, "users") == 0 and count(accts, "organizations") == 0
+
+
 def _hex(token: str) -> str:
     from app.auth.tokens import digest
 

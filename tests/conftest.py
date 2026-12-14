@@ -147,6 +147,44 @@ def read_xlsx(data: bytes) -> list[list[str]]:
     return rows
 
 
+SHEET1 = "xl/worksheets/sheet1.xml"
+SHEET_HEAD = (
+    b'<?xml version="1.0" encoding="UTF-8"?>'
+    b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+    b'<row r="1"><c r="A1" t="inlineStr"><is><t>iccid</t></is></c>'
+    b'<c r="B1" t="inlineStr"><is><t>activation_code</t></is></c></row>'
+)
+SHEET_TAIL = b"</sheetData></worksheet>"
+
+
+def xlsx_with_member(
+    name: str, data: bytes, *, base: bytes | None = None, compression: int | None = None
+) -> bytes:
+    """A copy of ``base`` (a minimal valid workbook by default) with member ``name``
+    replaced or added, all in memory. ``compression`` defaults to deflate."""
+    import zipfile
+
+    if base is None:
+        base = build_xlsx([["iccid", "activation_code"], [synthetic_iccid(1), "LPA:1$a.invalid$X"]])
+    method = zipfile.ZIP_DEFLATED if compression is None else compression
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(base)) as src,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst,
+    ):
+        for info in src.infolist():
+            if info.filename != name:
+                dst.writestr(info.filename, src.read(info.filename))
+        dst.writestr(name, data, compress_type=method)
+    return out.getvalue()
+
+
+def xlsx_with_sheet_xml(rows_xml: bytes) -> bytes:
+    """A workbook whose first sheet is the header row (iccid, activation_code) followed by
+    ``rows_xml`` (raw ``<row>`` elements)."""
+    return xlsx_with_member(SHEET1, SHEET_HEAD + rows_xml + SHEET_TAIL)
+
+
 def xlsx_xml(data: bytes) -> bytes:
     """Every part of an XLSX package (unzipped XML), concatenated, for raw searches."""
     import zipfile

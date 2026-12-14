@@ -152,11 +152,11 @@ def _submit(sessions: sessionmaker[Session], fields: RequestFields, ip: IpPrefix
 
 def _notify_admin(app: FastAPI, to: str, fields: RequestFields, ip: IpPrefix | None) -> None:
     """Background task (after the response): tell ADMIN_NOTIFY_EMAIL (``to``) about the
-    request, with the company name and volume band only (no contact name, email or note)."""
+    request, with the volume band and review link only: nothing the visitor typed (no
+    company, contact name, email or note; app/emails.py)."""
     settings: Settings = app.state.settings
     message = emails.access_request(
         to,
-        company_name=fields.company_name,
         volume_label=VOLUME_LABELS[fields.volume_band],
         review_url=f"{settings.public_base_url}/admin/requests",
         base_url=settings.public_base_url,

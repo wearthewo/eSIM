@@ -11,6 +11,19 @@ Who may act on whom is decided in one place, ``scoped_user``:
   organization. Owners (oneself included), superadmins and users of other
   organizations are out of scope. Routes answer out-of-scope IDs with 404.
 
+Owner invites (``invite_user`` with ``admin=False``), since anyone can become an owner
+when sign-up is open:
+
+- An address that belongs to another organization or to a superadmin gets the generic
+  ``MSG_CANT_INVITE``, never "another account" (``InviteRefused``; the route then writes
+  an ``invite_refused`` audit row, without the address).
+- At most ``daily_limit`` per organization per UTC day, counting the invites its users
+  created and its ``invite_refused`` rows, so refusals cannot be used to probe addresses
+  for free; and at most ``daily_cap_total`` invites by owners across all organizations
+  (each one sends an email). Both are checked first, before the address is looked at,
+  under one advisory lock. Over either: ``MSG_INVITE_LIMIT`` (429), which does not say
+  which limit it was. Superadmin invites never count and are never limited.
+
 Audit rows: ``user_id`` is the actor, ``target_user_id`` the user acted on.
 """
 
@@ -26,7 +39,9 @@ from app.auth import accounts
 from app.auth.accounts import AdminError, CurrentUser, IpPrefix
 from app.core.numbers import thousands
 from app.db.models import (
+    AuditLog,
     AuditOutcome,
+    Invite,
     Organization,
     Role,
     Usage,
@@ -45,9 +60,15 @@ USER_ENABLED = "user_enabled"
 ORG_DISABLED = "org_disabled"
 ORG_ENABLED = "org_enabled"
 QUOTA_CHANGED = "quota_changed"
+INVITE_REFUSED = "invite_refused"
+
+# pg_advisory_xact_lock key (single bigint) for the owner-invite limits.
+_INVITE_LOCK_KEY = 0x6553_0007
 
 MSG_BAD_EMAIL = "Enter a valid email address."
 MSG_OTHER_ACCOUNT = "This email belongs to another account and cannot be invited here."
+MSG_CANT_INVITE = "This email can't be invited."  # owners: never says why
+MSG_INVITE_LIMIT = "Daily invite limit reached. Try again tomorrow."
 MSG_HAS_ACCOUNT = "This person already has an account here. Create a reset link instead."
 MSG_OWNER_ONLY_ADMIN = "Only an administrator can invite owners."
 MSG_PENDING_OWNER = "This person was invited as an owner. Only an administrator can change that."
@@ -194,6 +215,15 @@ def password_link(
     return token
 
 
+class InviteRefused(AdminError):
+    """An owner's invite refused for a reason the route audits (``audit_invite_refused``):
+    an address outside the organization (400) or a daily limit (429)."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def invite_user(
     db: Session,
     actor: CurrentUser,
@@ -204,11 +234,15 @@ def invite_user(
     admin: bool,
     ip: IpPrefix | None,
     now: dt.datetime,
+    daily_limit: int | None = None,
+    daily_cap_total: int | None = None,
 ) -> str:
     """Invite ``email`` to the organization; returns the invite token.
 
     Owners (``admin=False``) can invite members only, and cannot re-invite a
-    pending owner (``accounts.invite`` would change that user's role).
+    pending owner (``accounts.invite`` would change that user's role). Their invites are
+    limited (``daily_limit``, ``daily_cap_total``; see the module docstring). Raises
+    ``AdminError``, or ``InviteRefused`` for the refusals the route audits.
     """
     if not admin and role != Role.MEMBER:
         raise AdminError(MSG_OWNER_ONLY_ADMIN)
@@ -221,9 +255,13 @@ def invite_user(
         raise AdminError("No such organization.")
     if org.disabled:
         raise AdminError(MSG_ORG_DISABLED)
+    if not admin:  # before the address is looked at
+        _check_invite_limits(db, org_id, now, daily_limit, daily_cap_total)
     existing = accounts.user_by_email(db, email)
     if existing is not None:
         if existing.organization_id != org_id or existing.is_superadmin:
+            if not admin:
+                raise InviteRefused(MSG_CANT_INVITE, 400)
             raise AdminError(MSG_OTHER_ACCOUNT)
         if existing.password_hash is not None:
             raise AdminError(MSG_HAS_ACCOUNT)
@@ -242,6 +280,73 @@ def invite_user(
         ip=ip,
     )
     return token
+
+
+def _utc_day_start(now: dt.datetime) -> dt.datetime:
+    day = now.astimezone(dt.UTC)
+    return day.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _owner_invites_since(db: Session, since: dt.datetime, org_id: int | None = None) -> int:
+    """Invites created since ``since`` by users who are not superadmins (owners), in
+    ``org_id`` or (``None``) in every organization."""
+    query = (
+        select(func.count(Invite.id))
+        .join(User, User.id == Invite.created_by)
+        .where(Invite.created_at >= since, User.is_superadmin.is_(False))
+    )
+    if org_id is not None:
+        query = query.where(Invite.organization_id == org_id)
+    return db.scalar(query) or 0
+
+
+def _refusals_since(db: Session, since: dt.datetime, org_id: int) -> int:
+    query = select(func.count(AuditLog.id)).where(
+        AuditLog.action == INVITE_REFUSED,
+        AuditLog.organization_id == org_id,
+        AuditLog.created_at >= since,
+    )
+    return db.scalar(query) or 0
+
+
+def _check_invite_limits(
+    db: Session,
+    org_id: int,
+    now: dt.datetime,
+    daily_limit: int | None,
+    daily_cap_total: int | None,
+) -> None:
+    """``InviteRefused`` (429) when the organization's or the global daily owner-invite
+    limit is reached. Holds the invite lock until the transaction ends."""
+    db.execute(select(func.pg_advisory_xact_lock(_INVITE_LOCK_KEY)))
+    since = _utc_day_start(now)
+    if daily_limit is not None and (
+        _owner_invites_since(db, since, org_id) + _refusals_since(db, since, org_id) >= daily_limit
+    ):
+        raise InviteRefused(MSG_INVITE_LIMIT, 429)
+    if daily_cap_total is not None and _owner_invites_since(db, since) >= daily_cap_total:
+        raise InviteRefused(MSG_INVITE_LIMIT, 429)
+
+
+def audit_invite_refused(
+    db: Session,
+    actor: CurrentUser,
+    org_id: int,
+    *,
+    ip: IpPrefix | None,
+    now: dt.datetime,
+) -> None:
+    """An ``invite_refused`` audit row: who, which organization, the IP prefix. Never the
+    address, and no target user (that would tell which account it was)."""
+    accounts.audit(
+        db,
+        INVITE_REFUSED,
+        AuditOutcome.FAILURE,
+        now=now,
+        user_id=actor.user_id,
+        organization_id=org_id,
+        ip=ip,
+    )
 
 
 # --- Organizations ------------------------------------------------------------------------

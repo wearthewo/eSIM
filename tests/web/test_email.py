@@ -116,7 +116,8 @@ def test_approve_emails_the_owner_invite(admin: TestClient, accts: Accounts, out
     [message] = outbox.outbox
     assert message.to == "applicant@org.test"
     assert message.subject == "Your invitation to eSIM Sheet"
-    assert "join Example Telecom (test) on eSIM Sheet as an owner" in message.text
+    assert "join an organization on eSIM Sheet as an owner" in message.text
+    assert "Example Telecom" not in message.text  # a name a user typed
     assert emailed_token(message) == link_token(page.text)  # the page still offers it
 
 
@@ -130,7 +131,8 @@ def test_admin_invite_emails_the_link(
     assert_sent_page(page.text, "Invitation sent to", "new.member@org.test")
     [message] = outbox.outbox
     assert message.to == "new.member@org.test"
-    assert "join Invite Org (test) on eSIM Sheet as a member" in message.text
+    assert "join an organization on eSIM Sheet as a member" in message.text
+    assert "Invite Org" not in message.text
     token = emailed_token(message)
     assert token == link_token(page.text)
     assert use_link(browser(), token) == 303
@@ -144,6 +146,19 @@ def test_team_invite_emails_the_link(mail_app: FastAPI, accts: Accounts, outbox)
     [message] = outbox.outbox
     assert "as a member" in message.text  # owners invite members only
     assert emailed_token(message) == link_token(page.text)
+
+
+def test_refused_team_invites_send_nothing(mail_app: FastAPI, accts: Accounts, outbox) -> None:
+    org_id = accts.org("Team Org (test)")
+    owner = client(mail_app, accts, accts.user("owner@org.test", org_id=org_id))
+    accts.user("stranger@org.test", role=Role.MEMBER)  # another organization
+    accts.user(ADMIN_EMAIL, superadmin=True, role=Role.MEMBER)
+    for email in ("stranger@org.test", ADMIN_EMAIL):
+        assert owner.post("/team/invite", data={"email": email}).status_code == 400
+    for i in range(8):
+        assert owner.post("/team/invite", data={"email": f"m{i}@org.test"}).status_code == 200
+    assert owner.post("/team/invite", data={"email": "over@org.test"}).status_code == 429
+    assert [m.to for m in outbox.outbox] == [f"m{i}@org.test" for i in range(8)]
 
 
 @pytest.mark.parametrize("who", ["admin", "team"])
@@ -446,10 +461,10 @@ def test_new_access_request_notifies_the_admin(
     [message] = outbox.outbox
     assert message.to == NOTIFY
     assert message.subject == "New access request on eSIM Sheet"
-    assert "Company: Example Telecom (test)" in message.text
+    assert "Example Telecom" not in message.text and "Example Telecom" not in message.html
     assert "Expected monthly volume: 1,000 to 10,000" in message.text
     assert "http://testserver/admin/requests" in message.text
-    for private in ("Test Applicant", "applicant@org.test", "synthetic note"):
+    for private in ("Test Applicant", "applicant@org.test", "synthetic note", "Company"):
         assert private not in message.text and private not in message.html
 
 
@@ -474,3 +489,59 @@ def test_no_notice_without_admin_notify_email(
     app = make_app(dataclasses.replace(mail_settings, admin_notify_email=None), mailer=outbox)
     assert submit(browser(app=app)).status_code == 200
     assert outbox.outbox == []
+
+
+# --- No text a user typed, in any email ---------------------------------------------------------
+
+EVIL_ORG = "Visit evil.example"
+URL = re.compile(r"https?://[^\s<>\"']+")
+
+
+def test_no_email_carries_text_a_user_typed(
+    mail_app: FastAPI,
+    make_app: Callable[..., FastAPI],
+    mail_settings: Settings,
+    admin: TestClient,
+    accts: Accounts,
+    outbox,
+    browser: Browser,
+) -> None:
+    """An organization named "Visit evil.example" goes through every flow that sends
+    email; the name never appears in any of them and every link is ours."""
+    # Access request (admin notice), then approval (owner invite).
+    assert submit(browser(app=mail_app), company_name=EVIL_ORG).status_code == 200
+    [(request_id,)] = accts.sql("SELECT id FROM access_requests")
+    assert admin.post(f"/admin/requests/{request_id}/approve").status_code == 200
+    [(org_id, name)] = accts.sql("SELECT id, name FROM organizations")
+    assert name == EVIL_ORG
+    # Admin invite and admin reset link.
+    response = admin.post(
+        f"/admin/orgs/{org_id}/invite", data={"email": "by.admin@org.test", "role": "member"}
+    )
+    assert response.status_code == 200
+    member_id = accts.user("member@org.test", org_id=org_id, role=Role.MEMBER)
+    assert admin.post(f"/admin/users/{member_id}/reset-link").status_code == 200
+    # Team invite and team reset link.
+    owner = client(mail_app, accts, accts.user("owner@org.test", org_id=org_id))
+    assert owner.post("/team/invite", data={"email": "by.owner@org.test"}).status_code == 200
+    assert owner.post(f"/team/users/{member_id}/reset-link").status_code == 200
+    # Forgot password.
+    assert forgot(browser(app=mail_app, ip="198.51.100.70"), "owner@org.test").status_code == 200
+    # Self sign-up, where the visitor types the organization's name.
+    open_app = make_app(dataclasses.replace(mail_settings, signup_mode="open"), mailer=outbox)
+    c = browser(app=open_app, ip="198.51.100.80")
+    data = {"email": "founder@org.test", "organization_name": EVIL_ORG, "website": ""}
+    response = c.post("/signup", data={"form_token": form_token(c.get("/signup").text), **data})
+    assert response.status_code == 200
+
+    subjects = sorted(m.subject for m in outbox.outbox)
+    assert subjects == sorted(
+        ["New access request on eSIM Sheet", "Confirm your eSIM Sheet sign-up"]
+        + ["Your invitation to eSIM Sheet"] * 3
+        + ["Reset your eSIM Sheet password"] * 3
+    )
+    for message in outbox.outbox:
+        for part in (message.subject, message.text, message.html):
+            assert "evil" not in part.lower(), message.subject
+        for url in URL.findall(message.text) + URL.findall(message.html):
+            assert url.startswith("http://testserver"), (message.subject, url)

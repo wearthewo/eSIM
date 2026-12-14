@@ -444,6 +444,10 @@ def test_performance_defaults() -> None:
     settings = load_settings({})
     assert settings.generate_slots == 1
     assert settings.generate_wait_seconds == 60
+    assert settings.validate_slots == 1
+    assert settings.validate_wait_seconds == 15
+    assert settings.invite_daily_limit == 10
+    assert settings.invite_daily_cap_total == 30
     assert settings.upload_cache_mb == 100
     assert settings.upload_cache_ttl_minutes == 30
     assert settings.max_rows == 10_000
@@ -465,6 +469,10 @@ def test_performance_settings_are_read(env: dict[str, str]) -> None:
             **env,
             "GENERATE_SLOTS": "2",
             "GENERATE_WAIT_SECONDS": "120",
+            "VALIDATE_SLOTS": "3",
+            "VALIDATE_WAIT_SECONDS": "30",
+            "INVITE_DAILY_LIMIT": "5",
+            "INVITE_DAILY_CAP_TOTAL": "50",
             "UPLOAD_CACHE_MB": "0",
             "UPLOAD_CACHE_TTL_MINUTES": " 45 ",
             "MAX_ROWS": "100000",
@@ -473,6 +481,8 @@ def test_performance_settings_are_read(env: dict[str, str]) -> None:
     )
     assert settings.generate_slots == 2
     assert settings.generate_wait_seconds == 120
+    assert (settings.validate_slots, settings.validate_wait_seconds) == (3, 30)
+    assert (settings.invite_daily_limit, settings.invite_daily_cap_total) == (5, 50)
     assert settings.upload_cache_mb == 0  # the cache is off
     assert settings.upload_cache_ttl_minutes == 45
     assert settings.max_rows == 100_000
@@ -495,6 +505,14 @@ def test_blank_performance_settings_use_the_defaults() -> None:
         ("GENERATE_WAIT_SECONDS", "0"),
         ("GENERATE_WAIT_SECONDS", "601"),
         ("GENERATE_WAIT_SECONDS", "0.5"),
+        ("VALIDATE_SLOTS", "0"),
+        ("VALIDATE_SLOTS", "17"),
+        ("VALIDATE_WAIT_SECONDS", "0"),
+        ("VALIDATE_WAIT_SECONDS", "601"),
+        ("INVITE_DAILY_LIMIT", "0"),
+        ("INVITE_DAILY_LIMIT", "1001"),
+        ("INVITE_DAILY_CAP_TOTAL", "0"),
+        ("INVITE_DAILY_CAP_TOTAL", "10001"),
         ("UPLOAD_CACHE_MB", "-1"),
         ("UPLOAD_CACHE_MB", "5000"),
         ("UPLOAD_CACHE_TTL_MINUTES", "0"),
